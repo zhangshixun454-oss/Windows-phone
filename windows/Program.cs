@@ -28,26 +28,40 @@ sealed partial class MainForm:Form {
  string snapshot="{\"ready\":false,\"metrics\":[]}";
  HttpListener? http; UdpClient? udp; Task? sampler;
  public MainForm(){
- Text="PC Monitor — 电脑端"; Width=640; Height=460; StartPosition=FormStartPosition.CenterScreen;
+ Text="PC Monitor — 电脑端"; Width=1120; Height=720; MinimumSize=new Size(860,560); StartPosition=FormStartPosition.CenterScreen;
  MinimizeBox=true; MaximizeBox=true; FormBorderStyle=FormBorderStyle.Sizable; ShowInTaskbar=true;
- var panel=new FlowLayoutPanel(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(20),AutoScroll=true};
- panel.Controls.Add(new Label(){Text="PC Monitor · 局域网硬件监控",AutoSize=true,Font=new Font("Segoe UI",18,FontStyle.Bold)});
- var minimize=new Button(){Text="最小化到任务栏",AutoSize=true}; minimize.Click+=(_,_)=>WindowState=FormWindowState.Minimized; panel.Controls.Add(minimize);
- panel.Controls.Add(new Label(){Text="手机连接同一局域网，打开 APP 搜索本电脑。",AutoSize=true});
- panel.Controls.Add(pinLabel); panel.Controls.Add(new Label(){Text="配对码有效期 5 分钟；配对后可自动重连（本次电脑端运行期间）。",AutoSize=true});
- var renew=new Button(){Text="生成新配对码 / 断开全部手机",AutoSize=true}; renew.Click+=(_,_)=>NewPin(true); panel.Controls.Add(renew);
- var fw=new Button(){Text="允许专用局域网防火墙访问",AutoSize=true}; fw.Click+=(_,_)=>Firewall(); panel.Controls.Add(fw);
- var chooseShare=new Button(){Text="选择局域网共享文件夹",AutoSize=true}; chooseShare.Click+=(_,_)=>ChooseShareFolder(); panel.Controls.Add(chooseShare);
- var browseAndroid=new Button(){Text="搜索并浏览 Android 手机共享",AutoSize=true}; browseAndroid.Click+=async(_,_)=>await BrowseAndroidDevices(); panel.Controls.Add(browseAndroid); panel.Controls.Add(shareStatus);
- panel.Controls.Add(status);
+ var tabs=new TabControl(){Dock=DockStyle.Fill,Font=new Font("Microsoft YaHei UI",10,FontStyle.Regular)};
+ var hardwareTab=new TabPage("局域网硬件监控");
+ var shareTab=new TabPage("文件共享");
+ var hardwarePanel=new FlowLayoutPanel(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(24),AutoScroll=true};
+ hardwarePanel.Controls.Add(new Label(){Text="PC Monitor · 局域网硬件监控",AutoSize=true,Font=new Font("Microsoft YaHei UI",20,FontStyle.Bold),Margin=new Padding(3,3,3,18)});
+ var hardwareActions=new FlowLayoutPanel(){AutoSize=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=true};
+ var minimize=new Button(){Text="最小化窗口",AutoSize=true}; minimize.Click+=(_,_)=>WindowState=FormWindowState.Minimized; hardwareActions.Controls.Add(minimize);
+ var renew=new Button(){Text="生成新配对码 / 断开全部已配对设备",AutoSize=true}; renew.Click+=(_,_)=>{NewPin(true);MessageBox.Show(this,"已撤销全部已配对设备的访问令牌。下次连接需要重新输入配对码。","PC Monitor",MessageBoxButtons.OK,MessageBoxIcon.Information);}; hardwareActions.Controls.Add(renew);
+ var fw=new Button(){Text="允许专用局域网防火墙访问",AutoSize=true}; fw.Click+=(_,_)=>Firewall(); hardwareActions.Controls.Add(fw);
+ hardwarePanel.Controls.Add(hardwareActions);
+ hardwarePanel.Controls.Add(new Label(){Text="手机或其他 PC 连接同一局域网后，可在“文件共享”页面发现此电脑。",AutoSize=true,Margin=new Padding(3,10,3,8)});
+ hardwarePanel.Controls.Add(pinLabel);
+ hardwarePanel.Controls.Add(new Label(){Text="配对码有效期 5 分钟；配对后连接保持有效，直到任一端主动断开或本程序退出。",AutoSize=true});
+ hardwarePanel.Controls.Add(status);
 #if WINDOWS7_LEGACY
- panel.Controls.Add(new Label(){Text="传感器采集源：HWiNFO64 共享内存（Win7 兼容构建）",AutoSize=true}); panel.Controls.Add(sourceStatus);
+ hardwarePanel.Controls.Add(new Label(){Text="传感器采集源：HWiNFO64 共享内存（Windows 7 兼容构建）",AutoSize=true,Margin=new Padding(3,18,3,4)});
+ hardwarePanel.Controls.Add(sourceStatus);
 #else
- panel.Controls.Add(new Label(){Text="采集源（默认 HWiNFO64）：",AutoSize=true});
- var source=new ComboBox(){DropDownStyle=ComboBoxStyle.DropDownList,Width=360}; source.Items.AddRange(new object[]{"HWiNFO64 共享内存（推荐）","LibreHardwareMonitor（原版）"}); source.SelectedIndex=0; source.SelectedIndexChanged+=(_,_)=>{Volatile.Write(ref sourceMode,source.SelectedIndex);}; panel.Controls.Add(source); panel.Controls.Add(sourceStatus);
+ hardwarePanel.Controls.Add(new Label(){Text="传感器采集源：",AutoSize=true,Margin=new Padding(3,18,3,4)});
+ var source=new ComboBox(){DropDownStyle=ComboBoxStyle.DropDownList,Width=360};
+ source.Items.AddRange(new object[]{"HWiNFO64 共享内存（推荐）","LibreHardwareMonitor（备用）"});
+ source.SelectedIndex=0;
+ source.SelectedIndexChanged+=(_,_)=>{Volatile.Write(ref sourceMode,source.SelectedIndex);};
+ hardwarePanel.Controls.Add(source); hardwarePanel.Controls.Add(sourceStatus);
 #endif
- Controls.Add(panel);
- NewPin(false); Shown+=(_,_)=>Start(); FormClosing+=(_,_)=>{stop.Cancel();http?.Close();udp?.Dispose();};
+ hardwareTab.Controls.Add(hardwarePanel);
+ BuildShareTab(shareTab);
+ tabs.TabPages.Add(hardwareTab); tabs.TabPages.Add(shareTab);
+ Controls.Add(tabs);
+ NewPin(false);
+ Shown+=(_,_)=>{Start();StartShareDeviceDiscovery();};
+ FormClosing+=(_,_)=>{StopShareDeviceDiscovery();stop.Cancel();http?.Close();udp?.Dispose();};
  }
  void NewPin(bool revoke){lock(pairLock){pin=RandomNumberGenerator.GetInt32(0,1000000).ToString("D6");expires=DateTime.UtcNow.AddMinutes(5); failures=0;nextAttempt=DateTime.MinValue;if(revoke)tokens.Clear();pinLabel.Text="配对码："+pin;}}
  void SetStatus(string s){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke((Action)(()=>status.Text=s));}catch{}}
@@ -55,7 +69,7 @@ sealed partial class MainForm:Form {
  void Start(){try{LoadShareRoot();http=new HttpListener();http.Prefixes.Add("http://+:8765/");http.Start();udp=new UdpClient(8766);_=Task.Run(Serve);_=Task.Run(Discover);sampler=Task.Run(Sample);SetStatus("地址："+Addresses()+"  | TCP 8765 / UDP 8766\n仅在可信专用局域网使用。若搜索失败可手动输入 IP。");}catch(Exception e){http?.Close();udp?.Dispose();SetStatus("启动失败："+e.Message);}}
  void Firewall(){try{foreach(var p in new[]{("TCP",8765),("UDP",8766)}){var name=$"PCMonitor-{p.Item1}-{p.Item2}";RunNetsh($"advfirewall firewall delete rule name=\"{name}\"");if(RunNetsh($"advfirewall firewall add rule name=\"{name}\" dir=in action=allow protocol={p.Item1} localport={p.Item2} remoteip=LocalSubnet profile=private")!=0)throw new Exception("无法添加 "+name);}MessageBox.Show("已允许专用网络中的本地子网访问。请确认当前网络为专用网络。");}catch(Exception e){MessageBox.Show(e.Message);}}
  static int RunNetsh(string args){using var p=Process.Start(new ProcessStartInfo("netsh",args){UseShellExecute=false,CreateNoWindow=true});p!.WaitForExit();return p.ExitCode;}
- async Task Discover(){while(!stop.IsCancellationRequested)try{var r=await udp!.ReceiveAsync(stop.Token);if(Encoding.UTF8.GetString(r.Buffer)!="PCMONITOR_DISCOVER_V1")continue;var b=JsonSerializer.SerializeToUtf8Bytes(new{service="PCMONITOR_V1",name=Environment.MachineName,port=8765,sharePort=8765});await udp.SendAsync(b,b.Length,r.RemoteEndPoint);}catch(OperationCanceledException){break;}catch(ObjectDisposedException){break;}catch{await Task.Delay(500);}}
+ async Task Discover(){while(!stop.IsCancellationRequested)try{var r=await udp!.ReceiveAsync(stop.Token);if(Encoding.UTF8.GetString(r.Buffer)!="PCMONITOR_DISCOVER_V1")continue;var b=JsonSerializer.SerializeToUtf8Bytes(new{service="PCMONITOR_V1",kind="windows",name=Environment.MachineName,port=8765,sharePort=8765,shareReady=Directory.Exists(GetShareRoot())});await udp.SendAsync(b,b.Length,r.RemoteEndPoint);}catch(OperationCanceledException){break;}catch(ObjectDisposedException){break;}catch{await Task.Delay(500);}}
  async Task Serve(){while(!stop.IsCancellationRequested)try{var c=await http!.GetContextAsync();_=Task.Run(()=>HandleHttpRequest(c));}catch{break;}}
  async Task HandleHttpRequest(HttpListenerContext c){try{var r=c.Request;var path=r.Url?.AbsolutePath; if(path=="/pair"&&r.HttpMethod=="POST"){
  string? code=r.Headers["X-Pair-Code"]; string? token=null;int error=403;lock(pairLock){var now=DateTime.UtcNow;if(now<nextAttempt)error=429;else if(now<=expires&&code==pin&&failures<10){token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));tokens.TryAdd(token,0);failures=0;}else{failures++;nextAttempt=now.AddSeconds(2);}}
