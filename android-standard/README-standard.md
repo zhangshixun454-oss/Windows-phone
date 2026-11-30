@@ -1,4 +1,33 @@
-# PC Monitor Android V2.1.4
+## V2.1.5 修复（2026-11-30）
+
+本版本以用户提供的 V2.1.4 完整源码为基线，保留原监控布局、CPU/GPU/RAM 项目、时间天气和动态壁纸页面，并修复以下问题：
+
+### CPU / RAM 温度
+- CPU 温度固定匹配 HWiNFO「CPU 封装 / CPU Package」Temperature 传感器，不使用核心温度代替。
+- RAM 温度固定匹配每根 DDR5 DIMM 的「SPD Hub Temperature / SPD HUB 温度」传感器。
+- Windows HWiNFO 采集适配器（现代版和 Windows 7 兼容版）会将 CPU Package 及 SPD Hub 温度正确分类为 CPU / RAM，避免它们落入「其他」分组。
+- Android 详细模式的「选择监控项目」中会将上述传感器放入 CPU → 温度、内存 → 温度分类。
+- 已有安装用户升级后，会将新识别的 CPU Package / SPD Hub 温度项目自动加入详细模式一次；之后用户可以自行取消。
+- 温度单位统一显示为摄氏度符号 `°C`。
+
+### Android ↔ Android 文件互传
+- 增加「浏览手机共享」入口，发现同一局域网内已主动开启共享的 Android 设备。
+- 自动使用 Android TCP 8767、UDP 8766、`/share/pair`、`/share/list?doc=` 和 `/share/download?doc=` 协议。
+- 保留 Android ↔ Windows 互传，不改变 Windows TCP 8765 协议。
+- 发现失败时允许手动输入对方手机 IP。
+- 共享仍然只读；手机端仍需选择目录、确认共享时长（5 分钟、10 分钟或不限时）后才能被其他设备访问。
+
+### 传输状态与 Windows 窗口
+- Android 下载页和 Windows 浏览手机共享窗口显示已传输大小、总大小、进度和实时速度。
+- Windows 主窗口提供标准最小化按钮和「最小化到任务栏」操作；最小化不会停止传感器采集或局域网共享服务。
+
+### 版本
+- PC Monitor 标准版 / Z Flip5 外屏版：`versionCode=13`，`versionName=2.1.5`。
+- 独立 LAN Share：`versionCode=2`，`versionName=1.0.1`。
+- 构建成功仅证明源码通过编译；手机互传仍需在实际 Wi-Fi 网络中完成双机验证。
+
+---
+# PC Monitor Android V2.1.5（基于 V2.1.4 源码）
 
 本版本必须与 **PC Monitor Windows HWiNFO V1.2.1** 配套使用。修复 HWiNFO 端 CPU / DIMM 温度读数丢失，并将 GPU 显存用量改为 HWiNFO 的 GPU D3D 专用显存。
 
