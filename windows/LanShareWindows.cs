@@ -325,7 +325,7 @@ sealed partial class MainForm
     static bool IsSafeLeafName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.Length > 240) return false;
-        return name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.Contains('/') && !name.Contains('\\\\');
+        return name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.Contains('/') && !name.Contains((char) 92);
     }
 
     async Task ApplyShareOperationAsync(string root, JsonElement body, HttpListenerContext context)
