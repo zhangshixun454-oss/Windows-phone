@@ -7,12 +7,16 @@ on:
       - 'android-standard/**'
       - 'android-lan-share/**'
       - 'lan-share-core/**'
+      - 'windows/**'
+      - 'README.md'
       - '.github/workflows/build-android.yml'
   pull_request:
     paths:
       - 'android-standard/**'
       - 'android-lan-share/**'
       - 'lan-share-core/**'
+      - 'windows/**'
+      - 'README.md'
       - '.github/workflows/build-android.yml'
 
 permissions:
