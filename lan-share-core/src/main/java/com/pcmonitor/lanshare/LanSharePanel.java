@@ -205,7 +205,6 @@ public final class LanSharePanel extends LinearLayout {
         addEmpty(deviceList, "正在搜索设备…");
         addEmpty(remoteList, "从左侧选择一台设备");
         lastDiscoveryAt = 0;
-        refreshDevices();
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -715,35 +714,6 @@ public final class LanSharePanel extends LinearLayout {
         row.setBackgroundColor(0xff1a2430);
         LayoutParams lp = new LayoutParams(-1, -2); lp.bottomMargin = dp(2); parent.addView(row, lp);
         if (clickable && action != null) { row.setClickable(true); row.setOnClickListener(v -> action.run()); }
-    }
-
-    private List<RemoteDevice> discoverWindows() {
-        LinkedHashMap<String, RemoteDevice> found = new LinkedHashMap<>();
-        try (DatagramSocket socket = new DatagramSocket()) {
-            socket.setBroadcast(true); socket.setSoTimeout(350);
-            byte[] request = "PCMONITOR_DISCOVER_V1".getBytes(StandardCharsets.UTF_8);
-            ArrayList<InetAddress> targets = new ArrayList<>();
-            targets.add(InetAddress.getByName("255.255.255.255"));
-            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            while (interfaces != null && interfaces.hasMoreElements()) {
-                NetworkInterface ni = interfaces.nextElement();
-                for (java.net.InterfaceAddress address : ni.getInterfaceAddresses()) if (address.getBroadcast() != null) targets.add(address.getBroadcast());
-            }
-            for (InetAddress address : targets) try { socket.send(new DatagramPacket(request, request.length, address, LanShareService.UDP_PORT)); } catch (Exception ignored) { }
-            long until = System.currentTimeMillis() + 2500;
-            while (System.currentTimeMillis() < until) {
-                try {
-                    byte[] buffer = new byte[2048]; DatagramPacket packet = new DatagramPacket(buffer, buffer.length); socket.receive(packet);
-                    JSONObject json = new JSONObject(new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8));
-                    if ("PCMONITOR_V1".equals(json.optString("service"))) {
-                        String ip = packet.getAddress().getHostAddress();
-                        found.put(ip, new RemoteDevice(json.optString("name", "Windows PC"), ip));
-                    }
-                } catch (java.net.SocketTimeoutException ignored) { }
-                catch (Exception ignored) { }
-            }
-        } catch (Exception ignored) { }
-        return new ArrayList<>(found.values());
     }
 
     private JSONObject requestJson(String host, int port, String path, String token, String pin, boolean post) throws Exception {
