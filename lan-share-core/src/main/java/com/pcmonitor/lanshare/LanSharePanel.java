@@ -84,6 +84,7 @@ public final class LanSharePanel extends LinearLayout {
     private long pendingDownloadSize;
     private int remotePort = 8765;
     private boolean remoteAndroid, remoteLoading;
+    private int remoteGeneration;
     private final ArrayDeque<String> remoteParents = new ArrayDeque<>();
 
     public LanSharePanel(Activity activity, boolean compact) {
@@ -468,6 +469,8 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     private void selectDevice(RemoteDevice device) {
+        remoteGeneration++;
+        remoteLoading = false;
         selectedDevice = device;
         remoteHost = device.ip; remotePort = device.port; remoteAndroid = device.android;
         remotePath = ""; remoteParents.clear();
@@ -541,6 +544,8 @@ public final class LanSharePanel extends LinearLayout {
         final RemoteDevice device = selectedDevice;
         final String host = remoteHost, token = remoteToken;
         final int port = remotePort;
+        remoteGeneration++;
+        remoteLoading = false;
         io.execute(() -> {
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/disconnect").openConnection();
@@ -570,6 +575,7 @@ public final class LanSharePanel extends LinearLayout {
     private void loadRemote() {
         if (remoteHost.isEmpty() || remoteToken.isEmpty() || remoteLoading) return;
         remoteLoading = true;
+        final int requestGeneration = remoteGeneration;
         final String host = remoteHost, pathAtRequest = remotePath, token = remoteToken;
         final int port = remotePort;
         final boolean fromAndroid = remoteAndroid;
@@ -589,6 +595,7 @@ public final class LanSharePanel extends LinearLayout {
             } catch (Exception e) { error = e.getMessage(); }
             final JSONObject snapshot = result; final String message = error;
             activity.runOnUiThread(() -> {
+                if (requestGeneration != remoteGeneration) return;
                 remoteLoading = false;
                 if (destroyed) return;
                 remoteList.removeAllViews();
