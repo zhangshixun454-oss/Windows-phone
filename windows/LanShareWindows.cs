@@ -12,6 +12,21 @@ sealed partial class MainForm
     readonly object shareRootLock = new();
     string shareRoot = "";
     static readonly HttpClient ShareHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
+    readonly ListBox shareDeviceList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
+    readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false };
+    readonly Label remoteTitle = new() { AutoSize = true, Text = "选择左侧设备以浏览共享文件", ForeColor = Color.Gainsboro };
+    readonly Label remoteTransferStatus = new() { AutoSize = true, Text = "传输状态：空闲", ForeColor = Color.LightGray };
+    readonly ProgressBar remoteTransferProgress = new() { Dock = DockStyle.Bottom, Height = 18, Minimum = 0, Maximum = 1000, Visible = false };
+    readonly Button remoteBackButton = new() { Text = "返回上级", Enabled = false, AutoSize = true };
+    readonly Button remoteDisconnectButton = new() { Text = "断开连接", Enabled = false, AutoSize = true };
+    readonly Dictionary<string, string> savedRemoteTokens = new(StringComparer.OrdinalIgnoreCase);
+    readonly System.Windows.Forms.Timer deviceRefreshTimer = new() { Interval = 4000 };
+    bool refreshingDevices, updatingDeviceList;
+    ShareDevice? selectedRemoteDevice;
+    string remoteToken = "", remotePath = "";
+    readonly Stack<string> remoteAndroidParents = new();
+
+
 
     void LoadShareRoot()
     {
@@ -82,6 +97,12 @@ sealed partial class MainForm
             if (authorization == null || !authorization.StartsWith("Bearer ", StringComparison.Ordinal) || !tokens.ContainsKey(authorization[7..].Trim()))
             {
                 await ShareReply(context, 401, new { error = "unauthorized" });
+                return;
+            }
+            if (path == "/share/disconnect" && context.Request.HttpMethod == "POST")
+            {
+                tokens.TryRemove(authorization[7..].Trim(), out _);
+                await ShareReply(context, 200, new { disconnected = true });
                 return;
             }
 
@@ -206,201 +227,359 @@ sealed partial class MainForm
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal) return true;
         if (address.AddressFamily != AddressFamily.InterNetwork) return false;
-        byte[] b = address.GetAddressBytes();
-        return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
-    }
-
-    static string? GetQueryValue(string? query, string key)
+        byte[]     void BuildShareTab(TabPage tab)
     {
-        if (string.IsNullOrEmpty(query)) return null;
-        foreach (string pair in query.TrimStart('?').Split('&'))
+        tab.BackColor = Color.FromArgb(18, 23, 31);
+        var root = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
+        var top = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Color.FromArgb(24, 32, 43) };
+        shareStatus.AutoSize = true;
+        shareStatus.ForeColor = Color.FromArgb(205, 220, 235);
+        shareStatus.Location = new Point(12, 8);
+        top.Controls.Add(shareStatus);
+        var choose = new Button { Text = "选择本机共享文件夹", Location = new Point(10, 38), Size = new Size(150, 30) };
+        choose.Click += (_, _) => ChooseShareFolder();
+        var firewall = new Button { Text = "防火墙设置", Location = new Point(168, 38), Size = new Size(105, 30) };
+        firewall.Click += (_, _) => Firewall();
+        var minimize = new Button { Text = "最小化窗口", Anchor = AnchorStyles.Top | AnchorStyles.Right, Size = new Size(105, 30) };
+        minimize.Location = new Point(Math.Max(280, tab.ClientSize.Width - 125), 38);
+        minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
+        top.Controls.Add(choose); top.Controls.Add(firewall); top.Controls.Add(minimize);
+        top.Resize += (_, _) => minimize.Left = top.ClientSize.Width - minimize.Width - 12;
+
+        var split = new SplitContainer
         {
-            int index = pair.IndexOf('=');
-            string name = index < 0 ? pair : pair[..index];
-            if (Uri.UnescapeDataString(name.Replace('+', ' ')).Equals(key, StringComparison.OrdinalIgnoreCase))
-                return Uri.UnescapeDataString((index < 0 ? "" : pair[(index + 1)..]).Replace('+', ' '));
-        }
-        return null;
+            Dock = DockStyle.Fill, SplitterDistance = 250, FixedPanel = FixedPanel.Panel1,
+            BackColor = Color.FromArgb(18, 23, 31), BorderStyle = BorderStyle.FixedSingle
+        };
+        var left = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 32, 43), Padding = new Padding(8) };
+        var leftHeader = new Panel { Dock = DockStyle.Top, Height = 38 };
+        var leftTitle = new Label { Text = "局域网设备", AutoSize = true, Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold), ForeColor = Color.White, Location = new Point(2, 8) };
+        var refresh = new Button { Text = "刷新", Size = new Size(58, 27), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        refresh.Location = new Point(leftHeader.Width - refresh.Width, 4);
+        refresh.Click += async (_, _) => await RefreshShareDevicesAsync();
+        leftHeader.Controls.Add(leftTitle); leftHeader.Controls.Add(refresh);
+        leftHeader.Resize += (_, _) => refresh.Left = leftHeader.ClientSize.Width - refresh.Width;
+        shareDeviceList.BackColor = Color.FromArgb(16, 24, 35);
+        shareDeviceList.ForeColor = Color.FromArgb(222, 232, 242);
+        shareDeviceList.BorderStyle = BorderStyle.None;
+        shareDeviceList.Font = new Font("Microsoft YaHei UI", 9);
+        shareDeviceList.SelectedIndexChanged += async (_, _) =>
+        {
+            if (updatingDeviceList || shareDeviceList.SelectedItem is not ShareDeviceEntry entry) return;
+            await SelectRemoteDeviceAsync(entry.Device);
+        };
+        left.Controls.Add(shareDeviceList); left.Controls.Add(leftHeader);
+        split.Panel1.Controls.Add(left);
+
+        var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
+        var browserHeader = new Panel { Dock = DockStyle.Top, Height = 42 };
+        remoteTitle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
+        remoteTitle.Location = new Point(4, 11);
+        var disconnect = remoteDisconnectButton; disconnect.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        disconnect.Location = new Point(browserHeader.Width - disconnect.Width, 5);
+        disconnect.Click += async (_, _) => await DisconnectRemoteAsync();
+        var back = remoteBackButton; back.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        back.Location = new Point(browserHeader.Width - disconnect.Width - back.Width - 6, 5);
+        back.Click += async (_, _) => await NavigateBackAsync();
+        browserHeader.Controls.Add(remoteTitle); browserHeader.Controls.Add(back); browserHeader.Controls.Add(disconnect);
+        browserHeader.Resize += (_, _) =>
+        {
+            disconnect.Left = browserHeader.ClientSize.Width - disconnect.Width;
+            back.Left = disconnect.Left - back.Width - 6;
+        };
+        remoteFiles.BackColor = Color.FromArgb(16, 24, 35);
+        remoteFiles.ForeColor = Color.FromArgb(225, 235, 245);
+        remoteFiles.BorderStyle = BorderStyle.None;
+        remoteFiles.Font = new Font("Microsoft YaHei UI", 9);
+        remoteFiles.Columns.Add("名称", 430);
+        remoteFiles.Columns.Add("类型", 90);
+        remoteFiles.Columns.Add("大小", 110);
+        remoteFiles.Columns.Add("修改时间", 150);
+        remoteFiles.DoubleClick += async (_, _) => await OpenSelectedRemoteItemAsync();
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 54 };
+        remoteTransferStatus.Dock = DockStyle.Top;
+        footer.Controls.Add(remoteTransferStatus);
+        footer.Controls.Add(remoteTransferProgress);
+        right.Controls.Add(remoteFiles); right.Controls.Add(footer); right.Controls.Add(browserHeader);
+        split.Panel2.Controls.Add(right);
+
+        root.Controls.Add(split); root.Controls.Add(top);
+        tab.Controls.Add(root);
+        deviceRefreshTimer.Tick += async (_, _) => await RefreshShareDevicesAsync();
+        remoteFiles.SmallImageList = null;
+        remoteFiles.Items.Add(new ListViewItem("先从左侧选择一台设备"));
     }
 
-    static async Task ShareReply(HttpListenerContext context, int status, object payload)
+    void StartShareDeviceDiscovery()
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
-        context.Response.StatusCode = status;
-        context.Response.ContentType = "application/json; charset=utf-8";
-        context.Response.Headers["Cache-Control"] = "no-store";
-        context.Response.ContentLength64 = bytes.Length;
-        await context.Response.OutputStream.WriteAsync(bytes);
+        LoadSavedRemoteTokens();
+        deviceRefreshTimer.Start();
+        _ = RefreshShareDevicesAsync();
     }
 
-    async Task BrowseAndroidDevices()
+    void StopShareDeviceDiscovery()
+    {
+        deviceRefreshTimer.Stop();
+        deviceRefreshTimer.Dispose();
+    }
+
+    string RemoteConnectionsPath()
+    {
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitor");
+        Directory.CreateDirectory(directory);
+        return Path.Combine(directory, "remote-connections.json");
+    }
+
+    void LoadSavedRemoteTokens()
     {
         try
         {
-            var devices = await DiscoverAndroidDevices();
-            if (devices.Count == 0)
+            string file = RemoteConnectionsPath();
+            if (!File.Exists(file)) return;
+            var values = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file, Encoding.UTF8));
+            if (values != null)
+                foreach (var pair in values) savedRemoteTokens[pair.Key] = pair.Value;
+        }
+        catch { }
+    }
+
+    void SaveSavedRemoteTokens()
+    {
+        try { File.WriteAllText(RemoteConnectionsPath(), JsonSerializer.Serialize(savedRemoteTokens), Encoding.UTF8); }
+        catch (Exception e) { SetRemoteStatus("无法保存配对信息：" + e.Message); }
+    }
+
+    async Task RefreshShareDevicesAsync()
+    {
+        if (refreshingDevices || IsDisposed || !IsHandleCreated) return;
+        refreshingDevices = true;
+        try
+        {
+            var devices = await Task.Run(DiscoverShareDevices);
+            if (IsDisposed) return;
+            string? selectedKey = selectedRemoteDevice?.Key;
+            updatingDeviceList = true;
+            shareDeviceList.BeginUpdate();
+            shareDeviceList.Items.Clear();
+            foreach (var device in devices)
             {
-                MessageBox.Show(this, "未发现正在开启手机共享的 Android 设备。\n请在手机端确认开启共享，并确保电脑与手机连接同一局域网。", "PC Monitor", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                bool paired = savedRemoteTokens.ContainsKey(device.Key);
+                shareDeviceList.Items.Add(new ShareDeviceEntry(device, paired));
+            }
+            if (selectedKey != null)
+                for (int i = 0; i < shareDeviceList.Items.Count; i++)
+                    if (shareDeviceList.Items[i] is ShareDeviceEntry item && item.Device.Key == selectedKey)
+                    { shareDeviceList.SelectedIndex = i; break; }
+            shareDeviceList.EndUpdate();
+            updatingDeviceList = false;
+            if (devices.Count == 0 && selectedRemoteDevice == null)
+                SetRemoteStatus("未发现正在开启共享的设备。请确认设备已开启共享并连接同一局域网。");
+            else if (devices.Count > 0)
+                SetRemoteStatus($"已发现 {devices.Count} 台开启共享的设备。选择左侧设备即可浏览。");
+        }
+        catch (Exception e) { updatingDeviceList = false; SetRemoteStatus("搜索设备失败：" + e.Message); }
+        finally { refreshingDevices = false; }
+    }
+
+    List<ShareDevice> DiscoverShareDevices()
+    {
+        var found = new Dictionary<string, ShareDevice>(StringComparer.OrdinalIgnoreCase);
+        using var udp = new UdpClient(0) { EnableBroadcast = true };
+        udp.Client.ReceiveTimeout = 200;
+        byte[] data = Encoding.UTF8.GetBytes("PCMONITOR_DISCOVER_V1");
+        var targets = new HashSet<IPAddress> { IPAddress.Broadcast };
+        var localAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+            foreach (var address in nic.GetIPProperties().UnicastAddresses)
+            {
+                if (address.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                localAddresses.Add(address.Address.ToString());
+                if (address.IPv4Mask == null) continue;
+                byte[] ip = address.Address.GetAddressBytes(), mask = address.IPv4Mask.GetAddressBytes();
+                byte[] broadcast = new byte[4];
+                for (int i = 0; i < 4; i++) broadcast[i] = (byte)(ip[i] | ~mask[i]);
+                targets.Add(new IPAddress(broadcast));
+            }
+        }
+        foreach (var target in targets)
+            try { udp.Send(data, data.Length, new IPEndPoint(target, 8766)); } catch { }
+        DateTime until = DateTime.UtcNow.AddMilliseconds(1800);
+        while (DateTime.UtcNow < until)
+        {
+            try
+            {
+                IPEndPoint endpoint = new(IPAddress.Any, 0);
+                byte[] bytes = udp.Receive(ref endpoint);
+                string address = endpoint.Address.ToString();
+                if (localAddresses.Contains(address)) continue;
+                using var json = JsonDocument.Parse(bytes);
+                var root = json.RootElement;
+                string service = root.TryGetProperty("service", out var s) ? s.GetString() ?? "" : "";
+                string name = root.TryGetProperty("name", out var n) ? n.GetString() ?? "设备" : "设备";
+                int port = root.TryGetProperty("port", out var p) ? p.GetInt32() : 8765;
+                bool ready = root.TryGetProperty("shareReady", out var r) && r.ValueKind == JsonValueKind.True;
+                if (!ready) continue;
+                if (service == "PCMONITOR_V1")
+                    found["windows|" + address] = new ShareDevice(name, address, port, false);
+                else if (service == "PCMONITOR_ANDROID_SHARE_V1")
+                    found["android|" + address] = new ShareDevice(name, address, port, true);
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut || e.SocketErrorCode == SocketError.WouldBlock) { }
+            catch (Exception) { }
+        }
+        return found.Values.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    async Task SelectRemoteDeviceAsync(ShareDevice device)
+    {
+        selectedRemoteDevice = device;
+        remotePath = ""; remoteAndroidParents.Clear();
+        remoteTitle.Text = (device.IsAndroid ? "Android · " : "Windows · ") + device.Name + "  (" + device.Address + ")";
+        remoteDisconnectButton.Enabled = false; remoteBackButton.Enabled = false;
+        remoteFiles.Items.Clear();
+        string key = device.Key;
+        if (savedRemoteTokens.TryGetValue(key, out string? token) && !string.IsNullOrWhiteSpace(token))
+        {
+            remoteToken = token;
+            try
+            {
+                await LoadRemoteDirectoryAsync();
                 return;
             }
-            using var chooser = new Form { Text = "选择 Android 共享设备", Width = 430, Height = 300, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
-            var list = new ListBox { Dock = DockStyle.Fill };
-            foreach (var d in devices) list.Items.Add($"{d.Name}  ·  {d.Address}:{d.Port}");
-            var connect = new Button { Text = "连接并浏览", Dock = DockStyle.Bottom, Height = 38, DialogResult = DialogResult.OK };
-            chooser.Controls.Add(list); chooser.Controls.Add(connect); chooser.AcceptButton = connect;
-            if (chooser.ShowDialog(this) != DialogResult.OK || list.SelectedIndex < 0) return;
-            var selected = devices[list.SelectedIndex];
-            string? code = PromptAccessCode(selected.Address);
-            if (string.IsNullOrWhiteSpace(code) || !System.Text.RegularExpressions.Regex.IsMatch(code, "^[0-9]{6}$")) return;
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{selected.Address}:{selected.Port}/share/pair");
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                savedRemoteTokens.Remove(key); SaveSavedRemoteTokens();
+                remoteToken = "";
+            }
+            catch (Exception e)
+            {
+                SetRemoteStatus("连接失败：" + e.Message);
+                return;
+            }
+        }
+        await PairRemoteDeviceAsync(device);
+    }
+
+    async Task PairRemoteDeviceAsync(ShareDevice device)
+    {
+        string? code = PromptAccessCode(device.Address);
+        if (string.IsNullOrWhiteSpace(code) || !System.Text.RegularExpressions.Regex.IsMatch(code, "^[0-9]{6}$"))
+        {
+            SetRemoteStatus("尚未完成配对。输入访问码后即可保存连接，下次无需重复输入。");
+            return;
+        }
+        try
+        {
+            string pairPath = device.IsAndroid ? "/share/pair" : "/pair";
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{device.Address}:{device.Port}{pairPath}");
             request.Headers.Add("X-Pair-Code", code);
             using var response = await ShareHttp.SendAsync(request);
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            string token = json.RootElement.GetProperty("token").GetString() ?? throw new InvalidOperationException("手机没有返回访问令牌。");
-            using var browser = new AndroidRemoteBrowserForm(selected.Name, selected.Address, selected.Port, token);
-            browser.ShowDialog(this);
+            remoteToken = json.RootElement.GetProperty("token").GetString() ?? throw new InvalidOperationException("对方没有返回配对令牌。");
+            savedRemoteTokens[device.Key] = remoteToken;
+            SaveSavedRemoteTokens();
+            await LoadRemoteDirectoryAsync();
         }
-        catch (Exception e)
-        {
-            MessageBox.Show(this, "连接 Android 共享失败：" + e.Message, "PC Monitor", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
+        catch (Exception e) { SetRemoteStatus("配对失败：" + e.Message); }
     }
 
-    string? PromptAccessCode(string address)
+    async Task<JsonDocument> RemoteJsonAsync(string path)
     {
-        using var prompt = new Form { Text = "输入手机访问码", Width = 330, Height = 165, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
-        var label = new Label { Text = $"请输入手机共享页面显示的 6 位访问码（{address}）", Dock = DockStyle.Top, Height = 42, Padding = new Padding(8) };
-        var input = new TextBox { Dock = DockStyle.Top, MaxLength = 6, Font = new Font("Segoe UI", 15), TextAlign = HorizontalAlignment.Center };
-        var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 34 };
-        prompt.Controls.Add(input); prompt.Controls.Add(label); prompt.Controls.Add(ok); prompt.AcceptButton = ok;
-        return prompt.ShowDialog(this) == DialogResult.OK ? input.Text.Trim() : null;
-    }
-
-    async Task<List<AndroidShareDevice>> DiscoverAndroidDevices()
-    {
-        var found = new Dictionary<string, AndroidShareDevice>(StringComparer.OrdinalIgnoreCase);
-        using var udp = new UdpClient(0) { EnableBroadcast = true };
-        byte[] data = Encoding.UTF8.GetBytes("PCMONITOR_DISCOVER_V1");
-        var targets = new HashSet<IPAddress> { IPAddress.Broadcast };
-        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (nic.OperationalStatus != OperationalStatus.Up) continue;
-            foreach (var address in nic.GetIPProperties().UnicastAddresses)
-                if (address.Address.AddressFamily == AddressFamily.InterNetwork && address.IPv4Mask != null)
-                {
-                    byte[] ip = address.Address.GetAddressBytes(), mask = address.IPv4Mask.GetAddressBytes();
-                    byte[] broadcast = new byte[4];
-                    for (int i = 0; i < 4; i++) broadcast[i] = (byte)(ip[i] | ~mask[i]);
-                    targets.Add(new IPAddress(broadcast));
-                }
-        }
-        foreach (var target in targets)
-            try { await udp.SendAsync(data, data.Length, new IPEndPoint(target, 8766)); } catch { }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        while (!timeout.IsCancellationRequested)
-        {
-            try
-            {
-                var packet = await udp.ReceiveAsync(timeout.Token);
-                using var json = JsonDocument.Parse(packet.Buffer);
-                var root = json.RootElement;
-                if (!root.TryGetProperty("service", out var service) || service.GetString() != "PCMONITOR_ANDROID_SHARE_V1") continue;
-                string name = root.TryGetProperty("name", out var n) ? n.GetString() ?? "Android" : "Android";
-                int port = root.TryGetProperty("port", out var p) ? p.GetInt32() : 8767;
-                string address = packet.RemoteEndPoint.Address.ToString();
-                found[address] = new AndroidShareDevice(name, address, port);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (Exception) { }
-        }
-        return found.Values.OrderBy(x => x.Name).ToList();
-    }
-
-    sealed record AndroidShareDevice(string Name, string Address, int Port);
-}
-
-sealed class AndroidRemoteBrowserForm : Form
-{
-    readonly string host;
-    readonly int port;
-    readonly string token;
-    readonly HttpClient http = new() { Timeout = TimeSpan.FromMinutes(10) };
-    readonly ListView list = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true };
-    readonly Label status = new() { Dock = DockStyle.Top, Height = 30, TextAlign = ContentAlignment.MiddleLeft };
-    readonly ProgressBar transferProgress = new() { Dock = DockStyle.Bottom, Height = 18, Minimum = 0, Maximum = 1000, Visible = false };
-    readonly Button back = new() { Text = "返回上级", Dock = DockStyle.Top, Height = 32 };
-    string currentDoc = "";
-    readonly Stack<string> parentDocs = new();
-
-    public AndroidRemoteBrowserForm(string name, string host, int port, string token)
-    {
-        this.host = host; this.port = port; this.token = token;
-        Text = $"浏览手机共享 · {name}"; Width = 720; Height = 520; StartPosition = FormStartPosition.CenterParent;
-        list.Columns.Add("名称", 420); list.Columns.Add("类型", 90); list.Columns.Add("大小", 130);
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 50 };
-        footer.Controls.Add(status);
-        footer.Controls.Add(transferProgress);
-        Controls.Add(list); Controls.Add(footer); Controls.Add(back);
-        back.Click += async (_, _) => { if (parentDocs.Count > 0) currentDoc = parentDocs.Pop(); else currentDoc = ""; await LoadDirectory(); };
-        list.DoubleClick += async (_, _) => await OpenSelected();
-        Shown += async (_, _) => await LoadDirectory();
-    }
-
-    async Task<JsonDocument> GetJson(string path)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{host}:{port}{path}");
-        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        using var response = await http.SendAsync(request);
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken))
+            throw new InvalidOperationException("尚未连接共享设备。");
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}{path}");
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
+        using var response = await ShareHttp.SendAsync(request);
         response.EnsureSuccessStatusCode();
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
     }
 
-    async Task LoadDirectory()
+    async Task LoadRemoteDirectoryAsync()
     {
-        list.Items.Clear(); status.Text = "正在读取手机目录…"; back.Enabled = !string.IsNullOrEmpty(currentDoc);
-        try
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        SetRemoteStatus("正在读取目录…");
+        remoteFiles.Items.Clear();
+        using (var info = await RemoteJsonAsync("/share/info"))
         {
-            string query = currentDoc.Length == 0 ? "" : "?doc=" + Uri.EscapeDataString(currentDoc);
-            using var json = await GetJson("/share/list" + query);
-            foreach (var item in json.RootElement.GetProperty("items").EnumerateArray())
-            {
-                string name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "未命名" : "未命名";
-                string doc = item.GetProperty("doc").GetString() ?? "";
-                bool directory = item.GetProperty("isDirectory").GetBoolean();
-                long size = item.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
-                var row = new ListViewItem((directory ? "📁  " : "📄  ") + name);
-                row.SubItems.Add(directory ? "文件夹" : "文件");
-                row.SubItems.Add(directory ? "—" : FormatSize(size));
-                row.Tag = new AndroidShareItem(name, doc, directory, size);
-                list.Items.Add(row);
-            }
-            status.Text = $"手机共享目录 · {host} · {list.Items.Count} 项（双击文件夹进入，双击文件下载）";
+            if (!info.RootElement.TryGetProperty("ready", out var ready) || !ready.GetBoolean())
+                throw new InvalidOperationException("对方尚未选择共享目录或已停止共享。");
         }
-        catch (Exception e) { status.Text = "读取失败：" + e.Message; }
+        string query = selectedRemoteDevice.IsAndroid
+            ? (string.IsNullOrEmpty(remotePath) ? "" : "?doc=" + Uri.EscapeDataString(remotePath))
+            : "?path=" + Uri.EscapeDataString(remotePath);
+        using var json = await RemoteJsonAsync("/share/list" + query);
+        foreach (var item in json.RootElement.GetProperty("items").EnumerateArray())
+        {
+            string name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "未命名" : "未命名";
+            bool directory = item.TryGetProperty("isDirectory", out var d) && d.GetBoolean();
+            string itemPath = selectedRemoteDevice.IsAndroid
+                ? (item.TryGetProperty("doc", out var doc) ? doc.GetString() ?? "" : "")
+                : (item.TryGetProperty("path", out var p) ? p.GetString() ?? "" : "");
+            long size = item.TryGetProperty("size", out var z) && z.TryGetInt64(out long value) ? value : 0;
+            long modified = item.TryGetProperty("lastModified", out var m) && m.TryGetInt64(out long timestamp) ? timestamp : 0;
+            var row = new ListViewItem(name) { Tag = new RemoteShareItem(name, itemPath, directory, size) };
+            row.SubItems.Add(directory ? "文件夹" : "文件");
+            row.SubItems.Add(directory ? "—" : FormatSize(size));
+            row.SubItems.Add(modified > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(modified).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—");
+            remoteFiles.Items.Add(row);
+        }
+        remoteBackButton.Enabled = !string.IsNullOrEmpty(remotePath);
+        remoteDisconnectButton.Enabled = true;
+        SetRemoteStatus($"已连接 · {remoteFiles.Items.Count} 项 · 双击文件夹进入，双击文件下载");
     }
 
-    async Task OpenSelected()
+    async Task NavigateBackAsync()
     {
-        if (list.SelectedItems.Count == 0 || list.SelectedItems[0].Tag is not AndroidShareItem item) return;
-        if (item.IsDirectory) { parentDocs.Push(currentDoc); currentDoc = item.Doc; await LoadDirectory(); return; }
-        using var save = new SaveFileDialog { FileName = item.Name, Title = "保存手机文件" };
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remotePath)) return;
+        if (selectedRemoteDevice.IsAndroid)
+            remotePath = remoteAndroidParents.Count > 0 ? remoteAndroidParents.Pop() : "";
+        else
+        {
+            int slash = remotePath.LastIndexOf('/');
+            remotePath = slash < 0 ? "" : remotePath[..slash];
+        }
+        try { await LoadRemoteDirectoryAsync(); }
+        catch (Exception e) { SetRemoteStatus("返回目录失败：" + e.Message); }
+    }
+
+    async Task OpenSelectedRemoteItemAsync()
+    {
+        if (selectedRemoteDevice == null || remoteFiles.SelectedItems.Count == 0 ||
+            remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item) return;
+        if (item.IsDirectory)
+        {
+            if (selectedRemoteDevice.IsAndroid) remoteAndroidParents.Push(remotePath);
+            remotePath = item.Path;
+            try { await LoadRemoteDirectoryAsync(); }
+            catch (Exception e) { SetRemoteStatus("打开目录失败：" + e.Message); }
+            return;
+        }
+        using var save = new SaveFileDialog { FileName = item.Name, Title = "保存共享文件" };
         if (save.ShowDialog(this) != DialogResult.OK) return;
-        status.Text = "正在下载：" + item.Name;
-        transferProgress.Visible = true;
-        transferProgress.Style = ProgressBarStyle.Continuous;
-        transferProgress.Value = 0;
+        await DownloadRemoteFileAsync(item, save.FileName);
+    }
+
+    async Task DownloadRemoteFileAsync(RemoteShareItem item, string destination)
+    {
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        remoteTransferProgress.Visible = true; remoteTransferProgress.Value = 0;
+        SetRemoteStatus("正在下载：" + item.Name);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{host}:{port}/share/download?doc={Uri.EscapeDataString(item.Doc)}");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            string query = (selectedRemoteDevice.IsAndroid ? "?doc=" : "?path=") + Uri.EscapeDataString(item.Path);
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}/share/download{query}");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
+            using var response = await ShareHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
             response.EnsureSuccessStatusCode();
-            long total = item.Size > 0 ? item.Size : response.Content.Headers.ContentLength ?? -1L;
-            long transferred = 0L, lastBytes = 0L, lastUpdate = 0L;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
+            long total = response.Content.Headers.ContentLength ?? item.Size;
+            long transferred = 0, lastBytes = 0, lastUpdate = 0;
+            var clock = Stopwatch.StartNew();
             await using var input = await response.Content.ReadAsStreamAsync();
-            await using var output = new FileStream(save.FileName, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+            await using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
@@ -410,17 +589,55 @@ sealed class AndroidRemoteBrowserForm : Form
                 long now = clock.ElapsedMilliseconds;
                 if (now - lastUpdate >= 300)
                 {
-                    long speed = (transferred - lastBytes) * 1000L / Math.Max(1L, now - lastUpdate);
-                    if (total > 0) transferProgress.Value = (int)Math.Clamp(transferred * 1000L / total, 0L, 1000L);
-                    status.Text = $"下载中：{FormatSize(transferred)}" + (total > 0 ? $" / {FormatSize(total)}" : "") + $" · {FormatSize(speed)}/s";
+                    long speed = (transferred - lastBytes) * 1000 / Math.Max(1, now - lastUpdate);
+                    if (total > 0) remoteTransferProgress.Value = (int)Math.Clamp(transferred * 1000 / total, 0, 1000);
+                    SetRemoteStatus($"下载中 · {FormatSize(transferred)} / {(total > 0 ? FormatSize(total) : "未知")} · {FormatSize(speed)}/s");
                     lastBytes = transferred; lastUpdate = now;
                 }
             }
-            transferProgress.Value = 1000;
-            long averageSpeed = transferred * 1000L / Math.Max(1L, clock.ElapsedMilliseconds);
-            status.Text = $"下载完成：{FormatSize(transferred)} · 平均 {FormatSize(averageSpeed)}/s · {save.FileName}";
+            remoteTransferProgress.Value = 1000;
+            long average = transferred * 1000 / Math.Max(1, clock.ElapsedMilliseconds);
+            SetRemoteStatus($"下载完成 · {FormatSize(transferred)} · 平均 {FormatSize(average)}/s · {destination}");
         }
-        catch (Exception e) { transferProgress.Value = 0; status.Text = "下载失败：" + e.Message; }
+        catch (Exception e) { remoteTransferProgress.Value = 0; SetRemoteStatus("下载失败：" + e.Message); }
+    }
+
+    async Task DisconnectRemoteAsync()
+    {
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        var device = selectedRemoteDevice;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{device.Address}:{device.Port}/share/disconnect");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
+            using var response = await ShareHttp.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+        }
+        catch { }
+        savedRemoteTokens.Remove(device.Key); SaveSavedRemoteTokens();
+        selectedRemoteDevice = null; remoteToken = ""; remotePath = ""; remoteAndroidParents.Clear();
+        remoteFiles.Items.Clear(); remoteTitle.Text = "已断开连接";
+        remoteBackButton.Enabled = false; remoteDisconnectButton.Enabled = false;
+        remoteTransferProgress.Visible = false;
+        SetRemoteStatus("已主动断开连接；下次连接需要重新输入访问码。");
+        await RefreshShareDevicesAsync();
+    }
+
+    string? PromptAccessCode(string address)
+    {
+        using var prompt = new Form { Text = "输入设备访问码", Width = 350, Height = 175, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var label = new Label { Text = $"请输入设备共享页面显示的 6 位访问码（{address}）", Dock = DockStyle.Top, Height = 46, Padding = new Padding(8) };
+        var input = new TextBox { Dock = DockStyle.Top, MaxLength = 6, Font = new Font("Segoe UI", 15), TextAlign = HorizontalAlignment.Center };
+        var ok = new Button { Text = "连接", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 34 };
+        prompt.Controls.Add(input); prompt.Controls.Add(label); prompt.AcceptButton = ok;
+        return prompt.ShowDialog(this) == DialogResult.OK ? input.Text.Trim() : null;
+    }
+
+    void SetRemoteStatus(string message)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (InvokeRequired) { try { BeginInvoke((Action)(() => remoteTransferStatus.Text = message)); } catch { } }
+        else remoteTransferStatus.Text = message;
     }
 
     static string FormatSize(long size)
@@ -431,11 +648,18 @@ sealed class AndroidRemoteBrowserForm : Form
         return i == 0 ? $"{size} B" : $"{value:0.##} {units[i]}";
     }
 
-    sealed record AndroidShareItem(string Name, string Doc, bool IsDirectory, long Size);
-
-    protected override void Dispose(bool disposing)
+    sealed record ShareDevice(string Name, string Address, int Port, bool IsAndroid)
     {
-        if (disposing) http.Dispose();
-        base.Dispose(disposing);
+        public string Key => (IsAndroid ? "android|" : "windows|") + Address;
     }
+
+    sealed class ShareDeviceEntry
+    {
+        public ShareDevice Device { get; }
+        public ShareDeviceEntry(ShareDevice device, bool paired) { Device = device; Paired = paired; }
+        public bool Paired { get; }
+        public override string ToString() => $"{(Device.IsAndroid ? "📱 Android" : "🖥 Windows")} · {Device.Name}\n{Device.Address} · {(Paired ? "已配对" : "需配对")}";
+    }
+
+    sealed record RemoteShareItem(string Name, string Path, bool IsDirectory, long Size);
 }
