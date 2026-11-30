@@ -1,0 +1,85 @@
+name: Android APKs - PC Monitor and LAN Share
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-standard/**'
+      - 'android-lan-share/**'
+      - 'lan-share-core/**'
+      - '.github/workflows/build-android.yml'
+  pull_request:
+    paths:
+      - 'android-standard/**'
+      - 'android-lan-share/**'
+      - 'lan-share-core/**'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK 36
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Verify source baseline and LAN Share integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q "versionCode 15" android-standard/app/build.gradle
+          grep -q "versionName '2.1.7'" android-standard/app/build.gradle
+          grep -q "n.contains(\"cpu封装\")||n.contains(\"cpupackage\")" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -q 'new LanSharePanel(this,cover)' android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "if(!active||page!=0)return" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "setTextIfChanged(time" android-standard/app/src/main/java/com/pcmonitor/app/AmbientPages.java
+          grep -q 'PCMONITOR_ANDROID_SHARE_V1' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanShareServer.java
+          grep -q 'ACTION_OPEN_DOCUMENT_TREE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'REQUEST_DOWNLOAD' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'PCMONITOR_ANDROID_SHARE_V1' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'private void refreshDevices' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'private void disconnectRemote' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'transferProgress.setProgress(progress)' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'migrateTemperatureBindingsV215' android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -q "applicationId 'com.pcmonitor.lanshare'" android-lan-share/app/build.gradle
+      - name: Build standard and Z Flip5 cover APKs
+        run: gradle -p android-standard :app:assembleStandardDebug :app:assembleCoverDebug --stacktrace
+      - name: Build standalone LAN Share APK
+        run: gradle -p android-lan-share :app:assembleDebug --stacktrace
+      - name: Prepare APK artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/android
+          cp android-standard/app/build/outputs/apk/standard/debug/app-standard-debug.apk dist/android/PCMonitor-Standard-V2.1.7.apk
+          cp android-standard/app/build/outputs/apk/cover/debug/app-cover-debug.apk dist/android/PCMonitor-ZFlip5-Cover-V2.1.7-LANShare.apk
+          cp android-lan-share/app/build/outputs/apk/debug/app-debug.apk dist/android/PCMonitor-LAN-Share-V1.0.2.apk
+          ls -lh dist/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-Android-V2.1.7-Builds
+          path: dist/android/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Package complete source archive
+        run: |
+          mkdir -p dist/source
+          zip -qr dist/source/PCMonitor-V2.1.7-LANShare-Source.zip android-standard android-lan-share lan-share-core windows .github README.md -x '*/build/*' '*/.gradle/*' '*/.idea/*' '*/bin/*' '*/obj/*' '*.apk' '*.exe' '*.pdb'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-V2.1.6-LANShare-Source
+          path: dist/source/*.zip
+          if-no-files-found: error
+          retention-days: 14

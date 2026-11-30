@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net6.0-windows7.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>PCMonitor-Windows7</AssemblyName>
+    <Version>1.0.2</Version>
+    
+    <DefineConstants>$(DefineConstants);WINDOWS7_LEGACY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="HwinfoSource.cs" />
+    <PackageReference Include="Hwinfo.SharedMemory.Net" Version="2.1.0" />
+  </ItemGroup>
+</Project>

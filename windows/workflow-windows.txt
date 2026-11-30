@@ -1,0 +1,24 @@
+name: PC Monitor - Windows EXE (HWiNFO)
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Find and publish Windows project
+        shell: pwsh
+        run: |
+          $projects = @(Get-ChildItem -Path . -Recurse -File -Filter PCMonitor.csproj)
+          if ($projects.Count -ne 1) { $projects | Select-Object FullName; throw 'Expected exactly one PCMonitor.csproj' }
+          dotnet publish "$($projects[0].FullName)" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-Windows-HWiNFO
+          path: dist/windows/
+          if-no-files-found: error
