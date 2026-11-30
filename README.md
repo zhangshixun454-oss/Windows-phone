@@ -1,1 +1,37 @@
-# Windows-phone
+# PC Monitor + LAN Share
+
+This repository combines the PC Monitor V2.1.4 Android source baseline, a standalone Android LAN Share app, and the Windows HWiNFO PC Monitor with read-only LAN file sharing.
+
+## Build outputs (GitHub Actions)
+
+- `PCMonitor-Standard-V2.1.4.apk` — existing standard Android build.
+- `PCMonitor-ZFlip5-Cover-V2.1.4-LANShare.apk` — PC Monitor V2.1.4 with an additional LAN Share page for the Galaxy Z Flip5 cover-screen edition.
+- `PCMonitor-LAN-Share-V1.0.0.apk` — standalone Android LAN Share app.
+- Windows modern edition — .NET 10 self-contained x64 EXE for Windows 10/11.
+- Windows 7 compatibility edition — .NET 6 self-contained x64 EXE targeting Windows 7 SP1. This uses the older HWiNFO shared-memory adapter and HWiNFO as its sensor source.
+
+## LAN Share behavior
+
+- Windows starts its LAN API and UDP discovery listener when PC Monitor starts. Select one folder to make it available; no folder outside that root is exposed.
+- Android sharing is opt-in. The user selects a folder, chooses 5 minutes, 10 minutes, or unlimited, and confirms before the foreground sharing service starts.
+- Both directions are read-only: browse folders and download files. Remote devices cannot upload, rename, modify, or delete shared files.
+- Pairing requires the 6-digit code shown by the sharing device. Tokens are valid only for the current running share/server session.
+- Windows PC Monitor: TCP 8765, UDP discovery 8766.
+- Android LAN Share server: TCP 8767, UDP discovery 8766.
+- The Windows firewall helper adds TCP 8765 and UDP 8766 rules limited to the local subnet and Private profile. Android uses local-network sockets; Android 16 opt-in Local Network Protection may require granting Nearby devices permission.
+
+## Android source
+
+`android-standard/` is the V2.1.4 baseline, and `lan-share-core/` contains the shared transport and UI module. Its existing package IDs, sensor mappings, monitoring UI, weather/clock page, and wallpaper page are preserved. The LAN Share page is added to the cover flavor only. `lan-share-core/` is shared with the standalone app under `android-lan-share/`.
+
+Build requirements: JDK 17, Gradle 8.11.1, Android SDK 36, Android Gradle Plugin 8.10.1.
+
+## Windows source
+
+`windows/PCMonitor.csproj` is the modern .NET 10 edition and retains the HWiNFO 4.0.0 adapter plus LibreHardwareMonitor fallback.
+
+`windows/PCMonitor.Win7.csproj` is the compatibility edition targeting `net6.0-windows7.0`; it uses `Hwinfo.SharedMemory.Net` 2.1.0 and HWiNFO Shared Memory. Windows 7 SP1 is out of support; this build is a compatibility target, not a currently supported or security-maintained OS recommendation. It requires the relevant Windows 7 SP1 servicing prerequisites and HWiNFO64.
+
+## Security notes
+
+Use only on a trusted private LAN. The share endpoints require a pairing token, are read-only, and reject remote clients outside private/link-local address ranges. Windows only exposes the folder explicitly selected in the desktop UI. Android only exposes the folder explicitly selected through the system folder picker and automatically stops at the chosen timeout unless unlimited was selected.

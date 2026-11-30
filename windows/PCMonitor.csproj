@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><ApplicationManifest>app.manifest</ApplicationManifest><AssemblyName>PCMonitor</AssemblyName><Version>1.1.1</Version></PropertyGroup>
+  <ItemGroup><Compile Remove="HwinfoSourceLegacy.cs" /><PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" /><PackageReference Include="Hwinfo.SharedMemory.Net" Version="4.0.0" /></ItemGroup>
+</Project>

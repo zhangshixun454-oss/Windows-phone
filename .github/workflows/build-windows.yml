@@ -1,0 +1,50 @@
+name: Windows EXE - PC Monitor and LAN Share
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            10.0.x
+      - name: Build modern Windows 10/11 edition
+        shell: pwsh
+        run: |
+          dotnet publish windows/PCMonitor.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/windows-modern
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows 7 SP1 compatibility edition
+        shell: pwsh
+        run: |
+          dotnet publish windows/PCMonitor.Win7.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/windows7
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify EXE outputs
+        shell: pwsh
+        run: |
+          if (!(Test-Path dist/windows-modern/PCMonitor.exe)) { throw 'Modern Windows EXE missing' }
+          if (!(Test-Path dist/windows7/PCMonitor-Windows7.exe)) { throw 'Windows 7 EXE missing' }
+          Get-ChildItem dist -Recurse -File | Select-Object FullName,Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-Windows-LANShare-Builds
+          path: |
+            dist/windows-modern/**
+            dist/windows7/**
+          if-no-files-found: error
+          retention-days: 14

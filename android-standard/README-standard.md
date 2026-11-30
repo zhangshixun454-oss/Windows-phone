@@ -1,0 +1,95 @@
+# PC Monitor Android V2.1.4
+
+本版本必须与 **PC Monitor Windows HWiNFO V1.2.1** 配套使用。修复 HWiNFO 端 CPU / DIMM 温度读数丢失，并将 GPU 显存用量改为 HWiNFO 的 GPU D3D 专用显存。
+
+## 本次修复
+
+### 1. CPU 温度
+- 数据源：HWiNFO64 → CPU [#0] → DTS → **核心温度**。
+- Windows 端优先依据 HWiNFO Shared Memory 的 `ReadingType = Temp` 判定温度，不再只依赖 Unit 字段是否恰好为 °C。
+- 当 `NameUser` / `LabelUser` 为空时，分别回退到 `NameOrig` / `LabelOrig`，不再因为 User 字段为空而丢弃读数。
+- Android 简洁模式绑定 CPU 温度；详细模式的「CPU → 温度」也会收到这条传感器。
+
+### 2. RAM 双内存条温度
+- 数据源：每根 DDR5 DIMM 的 **SPD Hub 温度**。
+- 按 DIMM 槽位编号分别绑定 RAM1、RAM2，不将两根温度混在一起。
+- 详细模式的「内存 → 温度」分类也保留两根内存条的 SPD Hub 温度读数。
+- 推荐监控项目现在会优先纳入 RAM1 / RAM2 温度。若升级后仍沿用旧的已选项目，请在齿轮菜单中点「恢复推荐项目」。
+
+### 3. GPU 显存使用量
+- 正确数据源：HWiNFO → **GPU D3D 专用显存**（英文名称 GPU D3D Dedicated Memory）。
+- 不再匹配「显存使用」这一总量读数，也不把 GPU D3D 共享显存当作专用显存。
+- 简洁模式统一按十进制 GB 显示一位小数。例如 4,827 MB → **4.8 GB**。
+- 详细模式同样将 MB 换算为 GB 显示。
+
+## 其余简洁模式传感器绑定
+
+| 分组 | 显示项 | HWiNFO 对应读数 |
+|---|---|---|
+| CPU | CPU 温度 | DTS → 核心温度 |
+| CPU | CPU 占用率 | CPU 总使用率 |
+| CPU | CPU 功耗 | CPU 封装功率 |
+| GPU | GPU 占用率 | GPU 使用率 |
+| GPU | GPU 功耗 | Total Board Power / Board Power |
+| GPU | GPU 显存使用量 | GPU D3D 专用显存 |
+| RAM | RAM 占用率 | 物理内存使用率 |
+| RAM | RAM1 温度 | DDR5 DIMM [#1] → SPD Hub 温度 |
+| RAM | RAM2 温度 | DDR5 DIMM [#3] → SPD Hub 温度 |
+| RAM | 虚拟内存使用率 | 虚拟内存使用率 |
+
+## 新增诊断信息
+
+齿轮 → **简洁模式传感器绑定诊断**：
+
+- 列出每个简洁模式项目实际匹配到的传感器、硬件、类型、单位和当前值。
+- 额外列出 Windows 端传入的 CPU / DIMM 温度读数，最多显示 20 项。
+- 额外列出 GPU D3D 显存候选读数。
+- 若 Windows 端仍未传入 CPU / DIMM 温度，诊断页会明确显示「未收到」，从而区分 Windows 采集问题与 Android 匹配问题。
+
+## 配套 Windows 端要求
+
+安装并运行 **PC Monitor Windows HWiNFO V1.2.1**，同时保持 HWiNFO64 Sensors 窗口开启并启用 Shared Memory Support。Windows 端状态栏应显示温度传感器总数及前几项温度传感器名称。若温度数为 0，先不要继续调整 Android 绑定，应检查 HWiNFO Shared Memory 数据源。
+
+## 构建
+
+- Android `versionCode=12`，`versionName=2.1.4`。
+- JDK 17、Gradle 8.11.1、Android SDK API 36。
+- GitHub Actions 同时构建普通版和 Samsung Galaxy Z Flip5 外屏版。
+- Artifact：`PCMonitor-Android-V2.1.4`。
+- 普通版包名：`com.pcmonitor.app`。
+- Z Flip5 外屏版包名：`com.pcmonitor.app.cover`。
+
+CI 成功只证明源码检查和 APK 编译成功。最终仍需在用户电脑的 HWiNFO Shared Memory 和 Z Flip5 上确认传感器实际读数。
+
+
+## V2.1.4 CPU 封装温度与简洁模式字体调整（2026-11-30）
+
+### CPU 温度绑定
+- 简洁模式 CPU 温度现在绑定 HWiNFO64 → `CPU [#0] → DTS → CPU 封装`，不再绑定「核心温度」。
+- 对应截图中的 CPU 封装当前值为 32 °C；核心温度 30 °C 不作为此项目的数据源。
+- 同时识别中文名称「CPU 封装」和英文名称「CPU Package」，且要求传感器类型为 Temperature。
+- 已有安装用户首次升级后，如果发现该 CPU 封装温度读数，会自动将它加入详细模式已选监控项目一次；不会在用户之后主动取消时反复添加。
+
+### 温度单位
+- 所有 Temperature 类型读数统一格式化为 `°C`，将 `℃`、`C` 等输入统一规范，避免 Android 字体将全角摄氏符号显示为异常字符。
+
+### 简洁模式十个项目字体
+- 十个项目标题字体放大一倍：外屏版基准字号 8 → 16 sp，普通版 10 → 20 sp。
+- 读数数值字体放大 1.5 倍：外屏版 16 → 24 sp，普通版 20 → 30 sp。
+- 标题允许最多两行；数值保持单行，并通过自动字号缩放适应较窄卡片。
+- 同时调整标题区域高度、关闭额外字体内边距，并设置垂直居中，避免标题与数值相互覆盖。
+- 顶部 CPU / GPU / RAM 分类名称及硬件型号字体保持原样。
+
+### 版本
+- Android `versionCode=12`，`versionName=2.1.4`。
+- 普通版与 Samsung Galaxy Z Flip5 外屏版均由 GitHub Actions 编译。
+- CI 成功仅证明两个 APK 编译成功；仍需在设备上确认实际字号、摄氏符号和 CPU 封装读数。
+
+
+## LAN Share integration
+
+- The existing standard build keeps its original user-facing pages.
+- The Z Flip5 `cover` flavor adds a fourth page, **局域网文件共享**, while retaining hardware monitoring, time/weather, and wallpaper pages.
+- The integrated page and the standalone `android-lan-share/` APK use the shared `lan-share-core` implementation.
+- Phone sharing requires folder selection, explicit confirmation, and a 5-minute / 10-minute / unlimited timeout. The foreground service exposes the selected folder read-only on TCP 8767 and answers UDP 8766 discovery while sharing is active.
+- The integrated page can also discover a Windows PC Monitor and browse/download from its selected shared folder.
