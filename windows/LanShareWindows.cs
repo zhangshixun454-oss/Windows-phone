@@ -889,10 +889,17 @@ sealed partial class MainForm
     async Task NavigateUpAsync()
     {
         if (string.IsNullOrEmpty(remotePath)) return;
-        remoteBackStack.Push(remotePath);
-        remoteForwardStack.Clear();
-        if (remoteBackStack.Count > 0) remotePath = remoteBackStack.Pop();
-        else remotePath = "";
+        if (remoteBackStack.Count > 0)
+        {
+            remoteForwardStack.Push(remotePath);
+            remotePath = remoteBackStack.Pop();
+        }
+        else if (selectedRemoteDevice?.IsAndroid == true) remotePath = "";
+        else
+        {
+            int slash = remotePath.LastIndexOf('/');
+            remotePath = slash < 0 ? "" : remotePath[..slash];
+        }
         await LoadRemoteDirectoryAsync();
     }
 
