@@ -54,7 +54,7 @@ sealed class HwinfoSource : IDisposable
             label = string.IsNullOrWhiteSpace(label) ? type : label.Trim();
             if (unit.Length == 0) unit = type switch { "Temperature" => "°C", "Load" => "%", "Fan" => "RPM", "Voltage" => "V", "Power" => "W", "Clock" => "MHz", _ => "" };
             string h = hardware.ToLowerInvariant(), n = label.ToLowerInvariant();
-            string category = h.StartsWith("gpu") || h.Contains("radeon") || h.Contains("geforce") ? "gpu" : h.StartsWith("cpu") ? "cpu" : (h.Contains("dimm") || h.Contains("ddr") || h.Contains("memory module") || h.StartsWith("ram")) ? "ram" : "other";
+            string category = h.StartsWith("gpu") || h.Contains("radeon") || h.Contains("geforce") ? "gpu" : h.StartsWith("cpu") ? "cpu" : "other";
             if (category == "cpu" && type == "Load" && n == "total cpu usage") label = "CPU Total";
             if (category == "gpu" && type == "Temperature" && n == "gpu temperature") label = "GPU Core";
             if (category == "gpu" && type == "Load" && n == "gpu core load") label = "GPU Core";
