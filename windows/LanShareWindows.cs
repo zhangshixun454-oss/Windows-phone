@@ -210,6 +210,7 @@ sealed partial class MainForm
             if (path == "/share/disconnect" && context.Request.HttpMethod == "POST")
             {
                 tokens.TryRemove(authorization[7..].Trim(), out _);
+                PersistTrustedTokens();
                 await ShareReply(context, 200, new { disconnected = true });
                 return;
             }
@@ -617,6 +618,30 @@ sealed partial class MainForm
     {
         deviceRefreshTimer.Stop();
         deviceRefreshTimer.Dispose();
+    }
+
+    static string TrustedTokensPath()
+    {
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitor");
+        Directory.CreateDirectory(directory);
+        return Path.Combine(directory, "trusted-device-tokens.txt");
+    }
+
+    void LoadTrustedTokens()
+    {
+        try
+        {
+            if (!File.Exists(TrustedTokensPath())) return;
+            foreach (string token in File.ReadAllLines(TrustedTokensPath(), Encoding.UTF8))
+                if (System.Text.RegularExpressions.Regex.IsMatch(token.Trim(), "^[0-9A-Fa-f]{64}$")) tokens.TryAdd(token.Trim(), 0);
+        }
+        catch { }
+    }
+
+    void PersistTrustedTokens()
+    {
+        try { File.WriteAllLines(TrustedTokensPath(), tokens.Keys.OrderBy(x => x, StringComparer.Ordinal).ToArray(), Encoding.UTF8); }
+        catch (Exception e) { SetStatus("无法保存配对设备凭据：" + e.Message); }
     }
 
     string RemoteConnectionsPath()
