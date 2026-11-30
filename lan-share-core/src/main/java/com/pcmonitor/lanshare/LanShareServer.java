@@ -187,6 +187,7 @@ final class LanShareServer implements AutoCloseable {
                 body.put("rootName", displayName(documentUri(rootDocumentId)));
                 body.put("ready", true);
                 body.put("availableBytes", availableBytes());
+                body.put("writable", canModify());
                 writeJson(out, 200, body);
                 return;
             }
@@ -203,6 +204,41 @@ final class LanShareServer implements AutoCloseable {
                 download(out, docId);
                 return;
             }
+            if ("POST".equals(method) && "/share/ops".equals(path)) {
+                if (!canModify()) { writeJson(out, 403, error("read_only")); return; }
+                long length = parseLength(headers.get("content-length"));
+                if (length < 0 || length > 1_000_000) { writeJson(out, 413, error("invalid_operation_body")); return; }
+                JSONObject operation = new JSONObject(new String(readExact(in, (int) length), StandardCharsets.UTF_8));
+                writeJson(out, 200, applyOperation(operation));
+                return;
+            }
+            if ("POST".equals(method) && "/share/upload".equals(path)) {
+                if (!canModify()) { writeJson(out, 403, error("read_only")); return; }
+                String parentId = decodeDocId(requestUri.getQueryParameter("doc"));
+                if (parentId == null) parentId = rootDocumentId;
+                if (!isWithinTree(parentId)) { writeJson(out, 403, error("outside_shared_folder")); return; }
+                String name = safeName(requestUri.getQueryParameter("name"));
+                long length = parseLength(headers.get("content-length"));
+                if (name == null || length < 0) { writeJson(out, 400, error("invalid_upload")); return; }
+                Uri created = DocumentsContract.createDocument(resolver, documentUri(parentId), "application/octet-stream", name);
+                if (created == null) { writeJson(out, 507, error("create_failed")); return; }
+                boolean complete = false;
+                try (OutputStream fileOut = resolver.openOutputStream(created, "w")) {
+                    if (fileOut == null) throw new IOException("upload_destination_unavailable");
+                    copyExact(in, fileOut, length);
+                    fileOut.flush();
+                    complete = true;
+                } finally {
+                    if (!complete) try { DocumentsContract.deleteDocument(resolver, created); } catch (Exception ignored) { }
+                }
+                JSONObject uploaded = new JSONObject();
+                uploaded.put("ok", true);
+                uploaded.put("doc", encodeDocId(DocumentsContract.getDocumentId(created)));
+                uploaded.put("name", name);
+                uploaded.put("size", length);
+                writeJson(out, 201, uploaded);
+                return;
+            }
             writeJson(out, 404, error("not_found"));
         } catch (Exception ignored) { }
         finally { clients.remove(socket); }
@@ -211,6 +247,80 @@ final class LanShareServer implements AutoCloseable {
     private boolean authorized(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ")) return false;
         return tokens.containsKey(authorization.substring(7).trim());
+    }
+
+    private boolean canModify() {
+        return context.getSharedPreferences(LanShareService.PREFS, Context.MODE_PRIVATE).getBoolean("allow_changes", false);
+    }
+
+    private JSONObject applyOperation(JSONObject op) throws Exception {
+        String action = op.optString("op", "");
+        String sourceId = decodeDocId(op.optString("doc", ""));
+        String destinationId = decodeDocId(op.optString("destination", ""));
+        String sourceParentId = decodeDocId(op.optString("sourceParent", ""));
+        String name = safeName(op.optString("name", ""));
+        Uri result = null;
+        if ("mkdir".equals(action)) {
+            String parent = decodeDocId(op.optString("parent", ""));
+            if (parent == null) parent = rootDocumentId;
+            if (!isWithinTree(parent) || name == null) throw new SecurityException("invalid_destination");
+            result = DocumentsContract.createDocument(resolver, documentUri(parent), DocumentsContract.Document.MIME_TYPE_DIR, name);
+        } else if ("delete".equals(action)) {
+            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId)) throw new SecurityException("invalid_source");
+            DocumentsContract.deleteDocument(resolver, documentUri(sourceId));
+        } else if ("rename".equals(action)) {
+            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId) || name == null) throw new SecurityException("invalid_source");
+            result = DocumentsContract.renameDocument(resolver, documentUri(sourceId), name);
+        } else if ("copy".equals(action) || "move".equals(action)) {
+            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId) ||
+                    destinationId == null || !isWithinTree(destinationId)) throw new SecurityException("invalid_source_or_destination");
+            Uri source = documentUri(sourceId), destination = documentUri(destinationId);
+            if ("copy".equals(action)) result = DocumentsContract.copyDocument(resolver, source, destination);
+            else {
+                if (sourceParentId == null || !isWithinTree(sourceParentId)) throw new SecurityException("invalid_source_parent");
+                result = DocumentsContract.moveDocument(resolver, source, documentUri(sourceParentId), destination);
+            }
+        } else throw new IllegalArgumentException("unsupported_operation");
+        JSONObject response = new JSONObject();
+        response.put("ok", true);
+        if (result != null) response.put("doc", encodeDocId(DocumentsContract.getDocumentId(result)));
+        return response;
+    }
+
+    private static String safeName(String value) {
+        if (value == null) return null;
+        String name = value.trim();
+        if (name.isEmpty() || name.equals(".") || name.equals("..") || name.length() > 240 ||
+                name.indexOf('/') >= 0 || name.indexOf('\\\\') >= 0 || name.indexOf('\\0') >= 0) return null;
+        return name;
+    }
+
+    private static long parseLength(String value) {
+        try { long length = Long.parseLong(value == null ? "" : value); return length >= 0 ? length : -1; }
+        catch (Exception e) { return -1; }
+    }
+
+    private static byte[] readExact(InputStream in, int length) throws IOException {
+        byte[] data = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int n = in.read(data, offset, length - offset);
+            if (n < 0) throw new IOException("incomplete_request_body");
+            if (n > 0) offset += n;
+        }
+        return data;
+    }
+
+    private static void copyExact(InputStream in, OutputStream out, long length) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long remaining = length;
+        while (remaining > 0) {
+            int n = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (n < 0) throw new IOException("incomplete_upload");
+            if (n == 0) continue;
+            out.write(buffer, 0, n);
+            remaining -= n;
+        }
     }
 
     private JSONObject listChildren(String parentId) throws Exception {
@@ -333,9 +443,9 @@ final class LanShareServer implements AutoCloseable {
 
     private static void writeJson(OutputStream out, int status, JSONObject body) throws IOException {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-        String reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : status == 401 ? "Unauthorized" :
+        String reason = status == 200 ? "OK" : status == 201 ? "Created" : status == 400 ? "Bad Request" : status == 401 ? "Unauthorized" :
                 status == 403 ? "Forbidden" : status == 404 ? "Not Found" : status == 429 ? "Too Many Requests" :
-                status == 431 ? "Request Header Fields Too Large" : "Service Unavailable";
+                status == 413 ? "Payload Too Large" : status == 431 ? "Request Header Fields Too Large" : status == 507 ? "Insufficient Storage" : "Service Unavailable";
         String header = "HTTP/1.1 " + status + " " + reason + "\r\nContent-Type: application/json; charset=utf-8\r\n" +
                 "Content-Length: " + bytes.length + "\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.US_ASCII));
