@@ -13,9 +13,9 @@ sealed partial class MainForm
     readonly object shareRootLock = new();
     string shareRoot = "";
     static readonly HttpClient ShareHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
-    readonly ListBox shareDeviceList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
+    readonly ListBox shareDeviceList = new() { Dock = DockStyle.Fill, IntegralHeight = false, ItemHeight = 42 };
     readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false };
-    readonly Label remoteTitle = new() { AutoSize = true, Text = "选择左侧设备以浏览共享文件", ForeColor = Color.Gainsboro };
+    readonly Label remoteTitle = new() { AutoSize = false, Text = "选择左侧设备以浏览共享文件", ForeColor = Color.Gainsboro };
     readonly Label remoteTransferStatus = new() { AutoSize = true, Text = "传输状态：空闲", ForeColor = Color.LightGray };
     readonly ProgressBar remoteTransferProgress = new() { Dock = DockStyle.Bottom, Height = 18, Minimum = 0, Maximum = 1000, Visible = false };
     readonly Button remoteBackButton = new() { Text = "返回上级", Enabled = false, AutoSize = true };
@@ -26,7 +26,6 @@ sealed partial class MainForm
     ShareDevice? selectedRemoteDevice;
     string remoteToken = "", remotePath = "";
     readonly Stack<string> remoteAndroidParents = new();
-
 
 
     void LoadShareRoot()
@@ -228,7 +227,34 @@ sealed partial class MainForm
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal) return true;
         if (address.AddressFamily != AddressFamily.InterNetwork) return false;
-        byte[]     void BuildShareTab(TabPage tab)
+        byte[] b = address.GetAddressBytes();
+        return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254);
+    }
+
+    static string? GetQueryValue(string? query, string key)
+    {
+        if (string.IsNullOrEmpty(query)) return null;
+        foreach (string pair in query.TrimStart('?').Split('&'))
+        {
+            int index = pair.IndexOf('=');
+            string name = index < 0 ? pair : pair[..index];
+            if (Uri.UnescapeDataString(name.Replace('+', ' ')).Equals(key, StringComparison.OrdinalIgnoreCase))
+                return Uri.UnescapeDataString((index < 0 ? "" : pair[(index + 1)..]).Replace('+', ' '));
+        }
+        return null;
+    }
+
+    static async Task ShareReply(HttpListenerContext context, int status, object payload)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/json; charset=utf-8";
+        context.Response.Headers["Cache-Control"] = "no-store";
+        context.Response.ContentLength64 = bytes.Length;
+        await context.Response.OutputStream.WriteAsync(bytes);
+    }
+
+    void BuildShareTab(TabPage tab)
     {
         tab.BackColor = Color.FromArgb(18, 23, 31);
         var root = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
@@ -264,7 +290,6 @@ sealed partial class MainForm
         shareDeviceList.ForeColor = Color.FromArgb(222, 232, 242);
         shareDeviceList.BorderStyle = BorderStyle.None;
         shareDeviceList.Font = new Font("Microsoft YaHei UI", 9);
-        shareDeviceList.ItemHeight = 42;
         shareDeviceList.SelectedIndexChanged += async (_, _) =>
         {
             if (updatingDeviceList || shareDeviceList.SelectedItem is not ShareDeviceEntry entry) return;
@@ -275,7 +300,6 @@ sealed partial class MainForm
 
         var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
         var browserHeader = new Panel { Dock = DockStyle.Top, Height = 42 };
-        remoteTitle.AutoSize = false;
         remoteTitle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
         remoteTitle.TextAlign = ContentAlignment.MiddleLeft;
         remoteTitle.Location = new Point(4, 5);
@@ -314,7 +338,6 @@ sealed partial class MainForm
         root.Controls.Add(split); root.Controls.Add(top);
         tab.Controls.Add(root);
         deviceRefreshTimer.Tick += async (_, _) => await RefreshShareDevicesAsync();
-        remoteFiles.SmallImageList = null;
         remoteFiles.Items.Add(new ListViewItem("先从左侧选择一台设备"));
     }
 
@@ -424,10 +447,10 @@ sealed partial class MainForm
                 if (localAddresses.Contains(address)) continue;
                 using var json = JsonDocument.Parse(bytes);
                 var root = json.RootElement;
-                string service = root.TryGetProperty("service", out var s) ? s.GetString() ?? "" : "";
-                string name = root.TryGetProperty("name", out var n) ? n.GetString() ?? "设备" : "设备";
-                int port = root.TryGetProperty("port", out var p) ? p.GetInt32() : 8765;
-                bool ready = root.TryGetProperty("shareReady", out var r) && r.ValueKind == JsonValueKind.True;
+                string service = root.TryGetProperty("service", out var serviceValue) ? serviceValue.GetString() ?? "" : "";
+                string name = root.TryGetProperty("name", out var nameValue) ? nameValue.GetString() ?? "设备" : "设备";
+                int port = root.TryGetProperty("port", out var portValue) ? portValue.GetInt32() : 8765;
+                bool ready = root.TryGetProperty("shareReady", out var readyValue) && readyValue.ValueKind == JsonValueKind.True;
                 if (!ready) continue;
                 if (service == "PCMONITOR_V1")
                     found["windows|" + address] = new ShareDevice(name, address, port, false);
@@ -637,7 +660,7 @@ sealed partial class MainForm
         var label = new Label { Text = $"请输入设备共享页面显示的 6 位访问码（{address}）", Dock = DockStyle.Top, Height = 46, Padding = new Padding(8) };
         var input = new TextBox { Dock = DockStyle.Top, MaxLength = 6, Font = new Font("Segoe UI", 15), TextAlign = HorizontalAlignment.Center };
         var ok = new Button { Text = "连接", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 34 };
-        prompt.Controls.Add(input); prompt.Controls.Add(label); prompt.AcceptButton = ok;
+        prompt.Controls.Add(input); prompt.Controls.Add(label); prompt.Controls.Add(ok); prompt.AcceptButton = ok;
         return prompt.ShowDialog(this) == DialogResult.OK ? input.Text.Trim() : null;
     }
 
