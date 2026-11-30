@@ -20,19 +20,29 @@ sealed partial class MainForm
     readonly Stack<string> remoteBackHistory = new();
     readonly Stack<string> remoteForwardHistory = new();
     static readonly HttpClient ShareHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
-    readonly ListBox shareDeviceList = new() { Dock = DockStyle.Fill, IntegralHeight = false, ItemHeight = 42 };
-    readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false };
-    readonly Label remoteTitle = new() { AutoSize = false, Text = "选择左侧设备以浏览共享文件", ForeColor = Color.Gainsboro };
-    readonly Label remoteTransferStatus = new() { AutoSize = true, Text = "传输状态：空闲", ForeColor = Color.LightGray };
-    readonly ProgressBar remoteTransferProgress = new() { Dock = DockStyle.Bottom, Height = 18, Minimum = 0, Maximum = 1000, Visible = false };
-    readonly Button remoteBackButton = new() { Text = "返回上级", Enabled = false, AutoSize = true };
+    readonly TreeView shareDeviceTree = new() { Dock = DockStyle.Fill, HideSelection = false, BorderStyle = BorderStyle.None, ShowLines = true, ShowPlusMinus = true };
+    readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = false };
+    readonly Label remoteTitle = new() { AutoSize = false, Text = "选择左侧设备以浏览共享文件", ForeColor = Color.FromArgb(35, 55, 80) };
+    readonly Label remoteTransferStatus = new() { AutoSize = true, Text = "", ForeColor = Color.FromArgb(45, 65, 90) };
+    readonly ProgressBar remoteTransferProgress = new() { Visible = false, Minimum = 0, Maximum = 1000 };
+    readonly Button remoteBackButton = new() { Text = "↑ 上一级", Enabled = false, AutoSize = true };
     readonly Button remoteDisconnectButton = new() { Text = "断开连接", Enabled = false, AutoSize = true };
+    readonly Button remoteForwardButton = new() { Text = "→", Enabled = false, AutoSize = true };
+    readonly Button remoteUpButton = new() { Text = "↑", Enabled = false, AutoSize = true };
+    readonly Button remoteRefreshButton = new() { Text = "↻", AutoSize = true };
+    readonly Button remoteSettingsButton = new() { Text = "⚙", AutoSize = true };
+    readonly Button cancelDownloadButton = new() { Text = "中止", Visible = false, AutoSize = true };
+    readonly TextBox remoteSearchBox = new() { Width = 220, Visible = false, PlaceholderText = "搜索当前设备中的文件" };
     readonly Dictionary<string, string> savedRemoteTokens = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Windows.Forms.Timer deviceRefreshTimer = new() { Interval = 4000 };
+    readonly List<RemoteShareItem> remoteItemCache = new();
+    readonly Stack<string> remoteBackStack = new();
+    readonly Stack<string> remoteForwardStack = new();
     bool refreshingDevices, updatingDeviceList;
     ShareDevice? selectedRemoteDevice;
-    string remoteToken = "", remotePath = "";
-    readonly Stack<string> remoteAndroidParents = new();
+    RemoteShareItem? clipboardItem;
+    string clipboardOperation = "", remoteToken = "", remotePath = "";
+    CancellationTokenSource? activeDownloadCts;
 
 
     void LoadShareRoot()
@@ -438,89 +448,124 @@ sealed partial class MainForm
 
     void BuildShareTab(TabPage tab)
     {
-        tab.BackColor = Color.FromArgb(18, 23, 31);
-        var root = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
-        var top = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Color.FromArgb(24, 32, 43) };
+        tab.BackColor = Color.FromArgb(246, 248, 252);
+        var root = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(246, 248, 252), Padding = new Padding(8) };
+        var top = new Panel { Dock = DockStyle.Top, Height = 70, BackColor = Color.FromArgb(239, 244, 251) };
         shareStatus.AutoSize = true;
-        shareStatus.ForeColor = Color.FromArgb(205, 220, 235);
-        shareStatus.Location = new Point(12, 8);
+        shareStatus.ForeColor = Color.FromArgb(38, 55, 75);
+        shareStatus.Font = new Font("Microsoft YaHei UI", 9, FontStyle.Regular);
+        shareStatus.Location = new Point(10, 7);
         top.Controls.Add(shareStatus);
-        var choose = new Button { Text = "选择本机共享文件夹", Location = new Point(10, 38), Size = new Size(150, 30) };
-        choose.Click += (_, _) => ChooseShareFolder();
-        var firewall = new Button { Text = "防火墙设置", Location = new Point(168, 38), Size = new Size(105, 30) };
-        firewall.Click += (_, _) => Firewall();
-        var minimize = new Button { Text = "最小化窗口", Anchor = AnchorStyles.Top | AnchorStyles.Right, Size = new Size(105, 30) };
-        minimize.Location = new Point(Math.Max(280, tab.ClientSize.Width - 125), 38);
+        remoteTransferStatus.Location = new Point(10, 38);
+        remoteTransferStatus.Font = new Font("Segoe UI", 9, FontStyle.Bold);
+        top.Controls.Add(remoteTransferStatus);
+        cancelDownloadButton.Location = new Point(390, 32);
+        cancelDownloadButton.Click += (_, _) => AbortRemoteDownload();
+        top.Controls.Add(cancelDownloadButton);
+        var settings = remoteSettingsButton;
+        settings.Location = new Point(0, 31); settings.Size = new Size(38, 30);
+        var minimize = new Button { Text = "最小化", Size = new Size(72, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        top.Controls.Add(settings); top.Controls.Add(minimize);
         minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
-        top.Controls.Add(choose); top.Controls.Add(firewall); top.Controls.Add(minimize);
-        top.Resize += (_, _) => minimize.Left = top.ClientSize.Width - minimize.Width - 12;
+        settings.Click += (_, _) => ShowShareSettingsDialog();
+        top.Resize += (_, _) => { minimize.Left = top.ClientSize.Width - minimize.Width - 10; settings.Left = minimize.Left - settings.Width - 6; };
+        settings.Left = Math.Max(400, top.ClientSize.Width - 126);
 
         var split = new SplitContainer
         {
-            Dock = DockStyle.Fill, SplitterDistance = 250, FixedPanel = FixedPanel.Panel1,
-            BackColor = Color.FromArgb(18, 23, 31), BorderStyle = BorderStyle.FixedSingle
+            Dock = DockStyle.Fill, SplitterDistance = 245, FixedPanel = FixedPanel.Panel1,
+            BackColor = Color.FromArgb(246, 248, 252), BorderStyle = BorderStyle.FixedSingle
         };
-        var left = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 32, 43), Padding = new Padding(8) };
-        var leftHeader = new Panel { Dock = DockStyle.Top, Height = 38 };
-        var leftTitle = new Label { Text = "局域网设备", AutoSize = true, Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold), ForeColor = Color.White, Location = new Point(2, 8) };
-        var refresh = new Button { Text = "刷新", Size = new Size(58, 27), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-        refresh.Location = new Point(leftHeader.Width - refresh.Width, 4);
+        var left = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(7) };
+        var leftHeader = new Panel { Dock = DockStyle.Top, Height = 34 };
+        var leftTitle = new Label { Text = "局域网设备", AutoSize = true, Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold), ForeColor = Color.FromArgb(34, 52, 74), Location = new Point(2, 7) };
+        var refresh = new Button { Text = "↻", Size = new Size(34, 27), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        refresh.Location = new Point(leftHeader.Width - refresh.Width, 3);
         refresh.Click += async (_, _) => await RefreshShareDevicesAsync();
         leftHeader.Controls.Add(leftTitle); leftHeader.Controls.Add(refresh);
         leftHeader.Resize += (_, _) => refresh.Left = leftHeader.ClientSize.Width - refresh.Width;
-        shareDeviceList.BackColor = Color.FromArgb(16, 24, 35);
-        shareDeviceList.ForeColor = Color.FromArgb(222, 232, 242);
-        shareDeviceList.BorderStyle = BorderStyle.None;
-        shareDeviceList.Font = new Font("Microsoft YaHei UI", 9);
-        shareDeviceList.SelectedIndexChanged += async (_, _) =>
+        shareDeviceTree.BackColor = Color.White;
+        shareDeviceTree.ForeColor = Color.FromArgb(35, 50, 68);
+        shareDeviceTree.Font = new Font("Microsoft YaHei UI", 9);
+        shareDeviceTree.AfterSelect += async (_, e) =>
         {
-            if (updatingDeviceList || shareDeviceList.SelectedItem is not ShareDeviceEntry entry) return;
-            await SelectRemoteDeviceAsync(entry.Device);
+            if (updatingDeviceList || e.Node?.Tag is not ShareDevice device) return;
+            await SelectRemoteDeviceAsync(device);
         };
-        left.Controls.Add(shareDeviceList); left.Controls.Add(leftHeader);
+        left.Controls.Add(shareDeviceTree); left.Controls.Add(leftHeader);
         split.Panel1.Controls.Add(left);
 
-        var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
-        var browserHeader = new Panel { Dock = DockStyle.Top, Height = 42 };
-        remoteTitle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
+        var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(8) };
+        var navigation = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Color.FromArgb(247, 249, 252), Padding = new Padding(0, 2, 0, 2) };
+        remoteBackButton.Text = "←"; remoteBackButton.Size = new Size(36, 30); remoteBackButton.Click += async (_, _) => await NavigateBackAsync();
+        remoteForwardButton.Click += async (_, _) => await NavigateForwardAsync();
+        remoteUpButton.Click += async (_, _) => await NavigateUpAsync();
+        remoteRefreshButton.Click += async (_, _) => { await RefreshShareDevicesAsync(); await LoadRemoteDirectoryAsync(); };
+        navigation.Controls.Add(remoteBackButton); navigation.Controls.Add(remoteForwardButton); navigation.Controls.Add(remoteUpButton); navigation.Controls.Add(remoteRefreshButton);
+        remoteTitle.Font = new Font("Microsoft YaHei UI", 9, FontStyle.Bold);
         remoteTitle.TextAlign = ContentAlignment.MiddleLeft;
-        remoteTitle.Location = new Point(4, 5);
-        remoteTitle.Height = 32;
-        remoteTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        var disconnect = remoteDisconnectButton; disconnect.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        disconnect.Location = new Point(browserHeader.Width - disconnect.Width, 5);
-        disconnect.Click += async (_, _) => await DisconnectRemoteAsync();
-        var back = remoteBackButton; back.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        back.Location = new Point(browserHeader.Width - disconnect.Width - back.Width - 6, 5);
-        back.Click += async (_, _) => await NavigateBackAsync();
-        browserHeader.Controls.Add(remoteTitle); browserHeader.Controls.Add(back); browserHeader.Controls.Add(disconnect);
-        browserHeader.Resize += (_, _) =>
-        {
-            disconnect.Left = browserHeader.ClientSize.Width - disconnect.Width;
-            back.Left = disconnect.Left - back.Width - 6;
-            remoteTitle.Width = Math.Max(80, back.Left - remoteTitle.Left - 8);
-        };
-        remoteTitle.Width = Math.Max(80, browserHeader.ClientSize.Width - 170);
-        remoteFiles.BackColor = Color.FromArgb(16, 24, 35);
-        remoteFiles.ForeColor = Color.FromArgb(225, 235, 245);
+        remoteTitle.Width = 240; remoteTitle.Height = 30;
+        navigation.Controls.Add(remoteTitle);
+        remoteSearchBox.Font = new Font("Microsoft YaHei UI", 9);
+        remoteSearchBox.Margin = new Padding(4, 2, 2, 2);
+        remoteSearchBox.TextChanged += (_, _) => RenderRemoteItems();
+        navigation.Controls.Add(remoteSearchBox);
+        remoteDisconnectButton.Text = "断开连接";
+        remoteDisconnectButton.Click += async (_, _) => await DisconnectRemoteAsync();
+        navigation.Controls.Add(remoteDisconnectButton);
+        right.Controls.Add(navigation);
+
+        var commands = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 42, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoScroll = true, BackColor = Color.FromArgb(249, 251, 254), Padding = new Padding(0, 3, 0, 3) };
+        AddCommand(commands, "＋ 新建", async () => await CreateRemoteFolderAsync());
+        AddCommand(commands, "✂ 剪切", () => SetRemoteClipboard("move"));
+        AddCommand(commands, "▢ 复制", () => SetRemoteClipboard("copy"));
+        AddCommand(commands, "▣ 粘贴", async () => await PasteRemoteItemAsync());
+        AddCommand(commands, "✎ 重命名", async () => await RenameRemoteItemAsync());
+        AddCommand(commands, "⌫ 删除", async () => await DeleteRemoteItemAsync());
+        AddCommand(commands, "↑ 导入", async () => await ChooseAndUploadFilesAsync());
+        AddCommand(commands, "↓ 下载", async () => await DownloadSelectedRemoteFileAsync());
+        AddCommand(commands, "⌕ 搜索", () => { remoteSearchBox.Visible = !remoteSearchBox.Visible; if (remoteSearchBox.Visible) remoteSearchBox.Focus(); else remoteSearchBox.Clear(); });
+        right.Controls.Add(commands);
+
+        remoteFiles.BackColor = Color.White;
+        remoteFiles.ForeColor = Color.FromArgb(35, 48, 65);
         remoteFiles.BorderStyle = BorderStyle.None;
         remoteFiles.Font = new Font("Microsoft YaHei UI", 9);
-        remoteFiles.Columns.Add("名称", 430);
-        remoteFiles.Columns.Add("类型", 90);
-        remoteFiles.Columns.Add("大小", 110);
-        remoteFiles.Columns.Add("修改时间", 150);
+        remoteFiles.Columns.Clear();
+        remoteFiles.Columns.Add("名称", 360);
+        remoteFiles.Columns.Add("修改日期", 150);
+        remoteFiles.Columns.Add("类型", 130);
+        remoteFiles.Columns.Add("大小", 100);
         remoteFiles.DoubleClick += async (_, _) => await OpenSelectedRemoteItemAsync();
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 54 };
-        remoteTransferStatus.Dock = DockStyle.Top;
-        footer.Controls.Add(remoteTransferStatus);
-        footer.Controls.Add(remoteTransferProgress);
-        right.Controls.Add(remoteFiles); right.Controls.Add(footer); right.Controls.Add(browserHeader);
+        remoteFiles.SelectedIndexChanged += (_, _) => UpdateRemoteCommandState();
+        remoteFiles.AllowDrop = true;
+        remoteFiles.DragEnter += (_, e) => { if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true && selectedRemoteDevice != null && IsRemoteWritable) e.Effect = DragDropEffects.Copy; };
+        remoteFiles.DragDrop += async (_, e) =>
+        {
+            if (e.Data?.GetData(DataFormats.FileDrop) is string[] files)
+                foreach (string file in files) await UploadLocalFileAsync(file);
+        };
+        right.Controls.Add(remoteFiles);
         split.Panel2.Controls.Add(right);
-
         root.Controls.Add(split); root.Controls.Add(top);
         tab.Controls.Add(root);
         deviceRefreshTimer.Tick += async (_, _) => await RefreshShareDevicesAsync();
         remoteFiles.Items.Add(new ListViewItem("先从左侧选择一台设备"));
+        UpdateRemoteCommandState();
+    }
+
+    void AddCommand(FlowLayoutPanel panel, string caption, Func<Task> action)
+    {
+        var button = new Button { Text = caption, AutoSize = true, Height = 32, Margin = new Padding(2, 0, 2, 0), Font = new Font("Microsoft YaHei UI", 9) };
+        button.Click += async (_, _) => await action();
+        panel.Controls.Add(button);
+    }
+
+    void AddCommand(FlowLayoutPanel panel, string caption, Action action)
+    {
+        var button = new Button { Text = caption, AutoSize = true, Height = 32, Margin = new Padding(2, 0, 2, 0), Font = new Font("Microsoft YaHei UI", 9) };
+        button.Click += (_, _) => action();
+        panel.Controls.Add(button);
     }
 
     void StartShareDeviceDiscovery()
