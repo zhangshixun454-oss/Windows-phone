@@ -34,10 +34,10 @@
 ## 本次修复
 
 ### 1. CPU 温度
-- 数据源：HWiNFO64 → CPU [#0] → DTS → **核心温度**。
+- 数据源：HWiNFO64 → CPU [#0] → DTS → **CPU 封装（CPU Package）**。
 - Windows 端优先依据 HWiNFO Shared Memory 的 `ReadingType = Temp` 判定温度，不再只依赖 Unit 字段是否恰好为 °C。
 - 当 `NameUser` / `LabelUser` 为空时，分别回退到 `NameOrig` / `LabelOrig`，不再因为 User 字段为空而丢弃读数。
-- Android 简洁模式绑定 CPU 温度；详细模式的「CPU → 温度」也会收到这条传感器。
+- Android 简洁模式绑定 CPU 封装温度；详细模式的「CPU → 温度」也会收到这条传感器。
 
 ### 2. RAM 双内存条温度
 - 数据源：每根 DDR5 DIMM 的 **SPD Hub 温度**。
@@ -55,7 +55,7 @@
 
 | 分组 | 显示项 | HWiNFO 对应读数 |
 |---|---|---|
-| CPU | CPU 温度 | DTS → 核心温度 |
+| CPU | CPU 温度 | DTS → CPU 封装（CPU Package） |
 | CPU | CPU 占用率 | CPU 总使用率 |
 | CPU | CPU 功耗 | CPU 封装功率 |
 | GPU | GPU 占用率 | GPU 使用率 |
@@ -81,10 +81,10 @@
 
 ## 构建
 
-- Android `versionCode=12`，`versionName=2.1.4`。
+- Android `versionCode=13`，`versionName=2.1.5`。
 - JDK 17、Gradle 8.11.1、Android SDK API 36。
 - GitHub Actions 同时构建普通版和 Samsung Galaxy Z Flip5 外屏版。
-- Artifact：`PCMonitor-Android-V2.1.4`。
+- Artifact：`PCMonitor-Android-V2.1.5`。
 - 普通版包名：`com.pcmonitor.app`。
 - Z Flip5 外屏版包名：`com.pcmonitor.app.cover`。
 
