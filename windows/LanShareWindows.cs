@@ -943,7 +943,7 @@ sealed partial class MainForm
     async Task DownloadRemoteFileAsync(RemoteShareItem item, string destination)
     {
         if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
-        string temporary = destination + ".pcmonitor-part";
+        string temporary = destination + ".pcmonitor-" + Guid.NewGuid().ToString("N") + ".part";
         using var cts = new CancellationTokenSource();
         activeDownloadCts = cts;
         cancelDownloadButton.Visible = true;
@@ -993,6 +993,8 @@ sealed partial class MainForm
         {
             activeDownloadCts = null;
             cancelDownloadButton.Visible = false;
+            cancelDownloadButton.Enabled = true;
+            cancelDownloadButton.Text = "中止";
         }
     }
 
@@ -1198,6 +1200,35 @@ sealed partial class MainForm
         double value = size; int i = 0;
         while (value >= 1024 && i < units.Length - 1) { value /= 1024; i++; }
         return i == 0 ? $"{size} B" : $"{value:0.##} {units[i]}";
+    }
+
+    sealed class ProgressStreamContent : HttpContent
+    {
+        readonly Stream source;
+        readonly long length;
+        readonly Action<long, long> progress;
+        public ProgressStreamContent(Stream source, long length, Action<long, long> progress)
+        {
+            this.source = source; this.length = length; this.progress = progress;
+        }
+        protected override async Task SerializeToStreamAsync(Stream target, TransportContext? context)
+        {
+            byte[] buffer = new byte[64 * 1024];
+            long sent = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer, 0, buffer.Length)) > 0)
+            {
+                await target.WriteAsync(buffer, 0, read);
+                sent += read;
+                progress(sent, length);
+            }
+        }
+        protected override bool TryComputeLength(out long value) { value = length; return true; }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) source.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     sealed record ShareDevice(string Name, string Address, int Port, bool IsAndroid)
