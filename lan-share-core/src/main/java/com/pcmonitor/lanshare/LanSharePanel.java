@@ -401,7 +401,7 @@ public final class LanSharePanel extends LinearLayout {
     private void pairAndroidDialog(String ip) {
         EditText pin = new EditText(activity); pin.setSingleLine(true); pin.setHint("共享手机显示的 6 位访问码"); pin.setInputType(InputType.TYPE_CLASS_NUMBER);
         pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
-        new AlertDialog.Builder(activity).setTitle("连接 Android 手机共享").setMessage("手机：" + ip + "\\n请输入对方共享页面显示的 6 位访问码。")
+        new AlertDialog.Builder(activity).setTitle("连接 Android 手机共享").setMessage("手机：" + ip + "\n请输入对方共享页面显示的 6 位访问码。")
                 .setView(pin).setPositiveButton("连接", (d, w) -> {
                     String code = pin.getText().toString().trim();
                     if (!code.matches("[0-9]{6}")) { Toast.makeText(activity, "请输入 6 位数字访问码", Toast.LENGTH_SHORT).show(); return; }
