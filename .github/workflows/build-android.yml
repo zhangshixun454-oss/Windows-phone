@@ -47,7 +47,8 @@ jobs:
           grep -q 'ACTION_OPEN_DOCUMENT_TREE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -q 'REQUEST_DOWNLOAD' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -q 'PCMONITOR_ANDROID_SHARE_V1' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
-          grep -q 'private void browseAndroidDevices' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'private void refreshDevices' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'private void disconnectRemote' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -q 'transferProgress.setProgress(progress)' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -q 'migrateTemperatureBindingsV215' android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
           grep -q "applicationId 'com.pcmonitor.lanshare'" android-lan-share/app/build.gradle
