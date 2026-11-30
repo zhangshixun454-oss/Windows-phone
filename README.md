@@ -1,12 +1,12 @@
 # PC Monitor + LAN Share
 
-This repository combines the PC Monitor V2.1.4 Android source baseline, with V2.1.5 sensor and LAN transfer fixes, a standalone Android LAN Share app, and the Windows HWiNFO PC Monitor with read-only LAN file sharing.
+This repository combines the PC Monitor V2.1.4 Android source baseline, with V2.1.5 sensor and LAN transfer fixes plus V2.1.7 playback smoothness fixes, a standalone Android LAN Share app, and the Windows HWiNFO PC Monitor with read-only LAN file sharing.
 
 ## Build outputs (GitHub Actions)
 
-- `PCMonitor-Standard-V2.1.5.apk` — existing standard Android build.
-- `PCMonitor-ZFlip5-Cover-V2.1.5-LANShare.apk` — PC Monitor V2.1.4 with an additional LAN Share page for the Galaxy Z Flip5 cover-screen edition.
-- `PCMonitor-LAN-Share-V1.0.1.apk` — standalone Android LAN Share app.
+- `PCMonitor-Standard-V2.1.7.apk` — existing standard Android build.
+- `PCMonitor-ZFlip5-Cover-V2.1.7-LANShare.apk` — PC Monitor V2.1.4 with an additional LAN Share page for the Galaxy Z Flip5 cover-screen edition.
+- `PCMonitor-LAN-Share-V1.0.2.apk` — standalone Android LAN Share app.
 - Windows modern edition — .NET 10 self-contained x64 EXE for Windows 10/11.
 - Windows 7 compatibility edition — .NET 6 self-contained x64 EXE targeting Windows 7 SP1. This uses the older HWiNFO shared-memory adapter and HWiNFO as its sensor source.
 
@@ -37,3 +37,11 @@ Build requirements: JDK 17, Gradle 8.11.1, Android SDK 36, Android Gradle Plugin
 ## Security notes
 
 Use only on a trusted private LAN. The share endpoints require a pairing token, are read-only, and reject remote clients outside private/link-local address ranges. Windows only exposes the folder explicitly selected in the desktop UI. Android only exposes the folder explicitly selected through the system folder picker and automatically stops at the chosen timeout unless unlimited was selected.
+
+
+## V2.1.7 playback smoothness fix
+
+- Pause the 1-second PC hardware metrics polling loop while the user is on the clock/weather, dynamic wallpaper, or LAN Share page. Poll immediately when returning to the hardware monitor page.
+- Ignore any in-flight metrics response after navigating away from the hardware monitor page, preventing hidden monitor tiles and trend graphs from being updated over the video surface.
+- Update the clock text only when its displayed value changes; date, weather, and detail labels are no longer reset every second.
+- No video transcoding, frame-rate reduction, or change to the selected video files.
