@@ -29,8 +29,10 @@ sealed partial class MainForm:Form {
  HttpListener? http; UdpClient? udp; Task? sampler;
  public MainForm(){
  Text="PC Monitor — 电脑端"; Width=640; Height=460; StartPosition=FormStartPosition.CenterScreen;
+ MinimizeBox=true; MaximizeBox=true; FormBorderStyle=FormBorderStyle.Sizable; ShowInTaskbar=true;
  var panel=new FlowLayoutPanel(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(20),AutoScroll=true};
  panel.Controls.Add(new Label(){Text="PC Monitor · 局域网硬件监控",AutoSize=true,Font=new Font("Segoe UI",18,FontStyle.Bold)});
+ var minimize=new Button(){Text="最小化到任务栏",AutoSize=true}; minimize.Click+=(_,_)=>WindowState=FormWindowState.Minimized; panel.Controls.Add(minimize);
  panel.Controls.Add(new Label(){Text="手机连接同一局域网，打开 APP 搜索本电脑。",AutoSize=true});
  panel.Controls.Add(pinLabel); panel.Controls.Add(new Label(){Text="配对码有效期 5 分钟；配对后可自动重连（本次电脑端运行期间）。",AutoSize=true});
  var renew=new Button(){Text="生成新配对码 / 断开全部手机",AutoSize=true}; renew.Click+=(_,_)=>NewPin(true); panel.Controls.Add(renew);
