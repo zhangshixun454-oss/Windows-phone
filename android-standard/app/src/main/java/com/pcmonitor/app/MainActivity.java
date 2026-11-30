@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
  static final String[] ORIENTATION_NAMES={"跟随系统","固定竖屏","固定横屏"};
  boolean layoutRefreshQueued=false;
  ScrollView scroll;
- AmbientPages ambient; LanSharePanel sharePage; int page=0; float swipeX,swipeY; boolean swiping=false,swipeTracking=false;
+ AmbientPages ambient; LanSharePanel sharePage; int page=0,pageTransitionGeneration=0; float swipeX,swipeY; boolean swiping=false,swipeTracking=false;
  Set<String> selected=new HashSet<>();
  LinearLayout root, cards, top; TextView status; Gear gear;
  android.content.SharedPreferences prefs;
