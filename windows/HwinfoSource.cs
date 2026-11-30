@@ -4,11 +4,10 @@ using System.Text;
 
 namespace PCMonitor;
 
-// Adapter to the publicly published NuGet binary; no proprietary memory layout embedded.
+// Adapter to HWiNFO shared memory. Prefer the sensor type supplied by HWiNFO;
+// use the unit only as a fallback for older or partially populated readings.
 sealed class HwinfoSource : IDisposable
 {
-    // HWiNFO may publish localized labels in ANSI as well as UTF-8.
-    // Repair reversible mojibake only, and preserve the raw strings used by V1.1 IDs.
     static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     static readonly Encoding Latin1;
     static readonly Encoding Windows1252;
@@ -19,36 +18,32 @@ sealed class HwinfoSource : IDisposable
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         Latin1 = StrictEncoding(28591);
         Windows1252 = StrictEncoding(1252);
-        Gbk = StrictEncoding(936);    }
+        Gbk = StrictEncoding(936);
+    }
+
     static Encoding StrictEncoding(int codePage) => Encoding.GetEncoding(codePage,
         EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     static bool IsHan(char c) => c is >= '\u3400' and <= '\u4dbf' or >= '\u4e00' and <= '\u9fff';
 
     static string FixName(string text)
     {
-        // Never re-encode already readable Chinese or plain ASCII.
-        if (text.All(c => c <= 0x7f) || text.Any(IsHan)) return text;
+        if (string.IsNullOrEmpty(text) || text.All(c => c <= 0x7f) || text.Any(IsHan)) return text;
         foreach (var western in new[] { Latin1, Windows1252 })
         {
             byte[] bytes;
             try { bytes = western.GetBytes(text); }
             catch (EncoderFallbackException) { continue; }
-            // If the bytes are valid UTF-8 and contain Han text, prefer that.
             try
             {
                 string decoded = StrictUtf8.GetString(bytes);
-                if (decoded.Any(IsHan) && StrictUtf8.GetBytes(decoded).SequenceEqual(bytes))
-                    return decoded;
+                if (decoded.Any(IsHan) && StrictUtf8.GetBytes(decoded).SequenceEqual(bytes)) return decoded;
             }
             catch (DecoderFallbackException) { }
-            // Simplified Chinese ANSI (CP936/GBK), e.g. µçÑ¹ -> 电压.
-            // Require at least two Han characters, exact round-trip and no controls
-            // to reduce the risk of corrupting legitimate Western names.
             try
             {
                 string decoded = Gbk.GetString(bytes);
-                if (decoded.Count(IsHan) >= 2 && !decoded.Any(char.IsControl) &&
-                    Gbk.GetBytes(decoded).SequenceEqual(bytes)) return decoded;
+                if (decoded.Count(IsHan) >= 2 && !decoded.Any(char.IsControl) && Gbk.GetBytes(decoded).SequenceEqual(bytes))
+                    return decoded;
             }
             catch (DecoderFallbackException) { }
             catch (EncoderFallbackException) { }
@@ -56,11 +51,64 @@ sealed class HwinfoSource : IDisposable
         return text;
     }
 
-    static string FixUnit(string text) => text.Trim() switch
+    static string FixUnit(string? text)
     {
-        "Â°C" or "Â° C" or "° C" => "°C",
-        _ => text.Trim()
+        string unit = (text ?? "").Trim().Replace("℃", "°C", StringComparison.Ordinal)
+            .Replace("° C", "°C", StringComparison.Ordinal);
+        if (unit.Equals("C", StringComparison.OrdinalIgnoreCase)) return "°C";
+        if (unit.Equals("Â°C", StringComparison.OrdinalIgnoreCase)) return "°C";
+        return unit;
+    }
+
+    static string ReadingTypeName(SensorType type) => type switch
+    {
+        SensorType.Temp => "Temperature",
+        SensorType.Volt => "Voltage",
+        SensorType.Fan => "Fan",
+        SensorType.Current => "Current",
+        SensorType.Power => "Power",
+        SensorType.Clock => "Clock",
+        SensorType.Usage => "Load",
+        _ => ""
     };
+
+    static string TypeFromUnit(string unit) => unit.ToUpperInvariant() switch
+    {
+        "°C" => "Temperature",
+        "%" => "Load",
+        "RPM" => "Fan",
+        "V" or "MV" => "Voltage",
+        "A" or "MA" => "Current",
+        "W" or "MW" => "Power",
+        "MHZ" or "GHZ" or "KHZ" => "Clock",
+        "GB" or "GIB" or "TB" or "TIB" => "Data",
+        "MB" or "MIB" or "KB" or "KIB" or "B" => "SmallData",
+        _ => ""
+    };
+
+    static string DefaultUnit(string type) => type switch
+    {
+        "Temperature" => "°C",
+        "Load" => "%",
+        "Fan" => "RPM",
+        "Voltage" => "V",
+        "Current" => "A",
+        "Power" => "W",
+        "Clock" => "MHz",
+        _ => ""
+    };
+
+    static string HardwareCategory(string hardware)
+    {
+        string h = hardware.Trim().ToLowerInvariant();
+        if (h.StartsWith("cpu", StringComparison.Ordinal) || h.Contains("processor")) return "cpu";
+        if (h.StartsWith("gpu", StringComparison.Ordinal) || h.Contains("radeon") ||
+            h.Contains("geforce") || h.Contains("nvidia") || h.Contains("graphics")) return "gpu";
+        if (h.Contains("dimm") || h.Contains("ddr") || h.Contains("memory module") ||
+            h.StartsWith("ram", StringComparison.Ordinal) || h.Contains("spd hub") ||
+            h.Contains("physical memory") || h.Contains("total memory")) return "ram";
+        return "other";
+    }
 
     readonly SharedMemoryReader reader = new();
     object? lastPoll;
@@ -78,51 +126,64 @@ sealed class HwinfoSource : IDisposable
         if (!Equals(lastPoll, poll)) { lastPoll = poll; lastChanged = Environment.TickCount64; }
         if (Environment.TickCount64 - lastChanged > 15000)
             throw new InvalidOperationException("HWiNFO 已超过 15 秒未更新，请检查共享内存是否关闭或到期。");
+
         var output = new List<Metric>();
-        var used = new Dictionary<string,int>();
+        var used = new Dictionary<string, int>();
         foreach (var r in result.Readings)
         {
-            double v = r.Value;
-            if (!double.IsFinite(v)) continue;
+            double value = r.Value;
+            if (!double.IsFinite(value)) continue;
+
             string unit = FixUnit(r.Unit);
-            string? type = unit.ToUpperInvariant() switch
-            {
-                "°C" or "C" => "Temperature", "%" => "Load", "RPM" => "Fan",
-                "V" or "MV" => "Voltage", "W" or "MW" => "Power",
-                "MHZ" or "GHZ" => "Clock", "GB" or "GIB" => "Data",
-                "MB" or "MIB" or "KB" or "KIB" => "SmallData", _ => null
-            };
-            if (type == null) continue;
+            string type = ReadingTypeName(r.ReadingType);
+            if (type.Length == 0) type = TypeFromUnit(unit);
+            if (type.Length == 0) continue;
+            if (unit.Length == 0) unit = DefaultUnit(type);
+
             switch (unit.ToUpperInvariant())
             {
-                case "C": unit = "°C"; break;
-                case "MV": unit = "V"; v /= 1000; break;
-                case "MW": unit = "W"; v /= 1000; break;
-                case "GHZ": unit = "MHz"; v *= 1000; break;
+                case "C": case "℃": case "°C": unit = "°C"; break;
+                case "MV": unit = "V"; value /= 1000; break;
+                case "MA": unit = "A"; value /= 1000; break;
+                case "MW": unit = "W"; value /= 1000; break;
+                case "GHZ": unit = "MHz"; value *= 1000; break;
+                case "KHZ": unit = "MHz"; value /= 1000; break;
                 case "MHZ": unit = "MHz"; break;
                 case "RPM": unit = "RPM"; break;
                 case "V": unit = "V"; break;
+                case "A": unit = "A"; break;
                 case "W": unit = "W"; break;
-                // Preserve original capacity unit, including binary vs decimal.
             }
-            string hardware = r.Sensor.NameUser.Trim();
-            string label = r.LabelUser.Trim();
-            if (label.Length == 0) continue;
-            string h = hardware.ToLowerInvariant(), n = label.ToLowerInvariant();
-            string category = h.StartsWith("gpu") ? "gpu" : h.StartsWith("cpu") ? "cpu" : "other";
-            if (category == "cpu" && type == "Load" && n == "total cpu usage") label = "CPU Total";
-            if (category == "gpu" && type == "Temperature" && n == "gpu temperature") label = "GPU Core";
-            if (category == "gpu" && type == "Load" && n == "gpu core load") label = "GPU Core";
-            if (type == "Load" && n == "physical memory load") { category = "ram"; label = "Memory"; }
-            // Source-specific IDs; do not identify different readings as the same sensor.
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{r.Sensor.Id}/{r.Sensor.Instance}/{r.LabelUser}/{r.Unit}")))[..24];
+
+            string hardwareRaw = !string.IsNullOrWhiteSpace(r.Sensor.NameUser) ? r.Sensor.NameUser : r.Sensor.NameOrig;
+            string labelRaw = !string.IsNullOrWhiteSpace(r.LabelUser) ? r.LabelUser : r.LabelOrig;
+            string hardware = FixName(hardwareRaw).Trim();
+            string label = FixName(labelRaw).Trim();
+            if (label.Length == 0) label = type;
+            string category = HardwareCategory(hardware);
+            string normalizedLabel = label.ToLowerInvariant().Replace(" ", "").Replace("-", "");
+            if (category == "cpu" && type == "Load" &&
+                (normalizedLabel == "totalcpuusage" || normalizedLabel == "cpu总使用率")) label = "CPU Total";
+            if (category == "gpu" && type == "Temperature" && normalizedLabel == "gputemperature") label = "GPU Core";
+            if (category == "gpu" && type == "Load" && normalizedLabel == "gpucoreload") label = "GPU Core";
+            if (type == "Load" && (normalizedLabel == "physicalmemoryload" || normalizedLabel == "physicalmemoryusage"))
+            {
+                category = "ram";
+                label = "Memory";
+            }
+
+            // Keep the existing ID recipe so saved Android selections remain valid.
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                $"{r.Sensor.Id}/{r.Sensor.Instance}/{r.LabelUser}/{r.Unit}")))[..24];
             string key = $"/hwinfo/{category}/{hash}";
             int seq = used.TryGetValue(key, out int count) ? count + 1 : 0;
             used[key] = seq;
-            output.Add(new Metric($"{key}/{seq}", FixName(label), FixName(hardware), type, unit, v));
+            output.Add(new Metric($"{key}/{seq}", label, hardware, type, unit, value));
         }
+
         if (output.Count == 0) throw new InvalidOperationException("HWiNFO 未提供可显示的传感器数据。");
         return output;
     }
+
     public void Dispose() => reader.Dispose();
 }
