@@ -164,7 +164,19 @@ final class LanShareServer implements AutoCloseable {
                 writeJson(out, 200, body);
                 return;
             }
-            if (!authorized(headers.get("authorization"))) {
+            String authorization = headers.get("authorization");
+            if ("POST".equals(method) && "/share/disconnect".equals(path)) {
+                if (!authorized(authorization)) {
+                    writeJson(out, 401, error("unauthorized"));
+                    return;
+                }
+                tokens.remove(authorization.substring(7).trim());
+                JSONObject disconnected = new JSONObject();
+                disconnected.put("disconnected", true);
+                writeJson(out, 200, disconnected);
+                return;
+            }
+            if (!authorized(authorization)) {
                 writeJson(out, 401, error("unauthorized"));
                 return;
             }
