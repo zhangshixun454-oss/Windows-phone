@@ -98,12 +98,21 @@ sealed class HwinfoSource : IDisposable
         _ => ""
     };
 
-    static string HardwareCategory(string hardware)
+    static string NormalizeSensorLabel(string value) =>
+        new string((value ?? "").Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+
+    static string HardwareCategory(string hardware, string label)
     {
-        string h = hardware.Trim().ToLowerInvariant();
-        if (h.StartsWith("cpu", StringComparison.Ordinal) || h.Contains("processor")) return "cpu";
+        string h = (hardware ?? "").Trim().ToLowerInvariant();
+        string n = NormalizeSensorLabel(label);
         if (h.StartsWith("gpu", StringComparison.Ordinal) || h.Contains("radeon") ||
             h.Contains("geforce") || h.Contains("nvidia") || h.Contains("graphics")) return "gpu";
+        // HWiNFO may expose CPU Package as a reading even when the group label is not prefixed with CPU.
+        if (h.StartsWith("cpu", StringComparison.Ordinal) || h.Contains("processor") ||
+            n.Contains("cpupackage") || n.Contains("cpu封装")) return "cpu";
+        // DIMM/SPD Hub temperature rows must be categorized as RAM, not Other.
+        if (h.Contains("dimm") || h.Contains("ddr") || h.Contains("spd hub") ||
+            h.Contains("memory module") || n.Contains("spdhub")) return "ram";
         return "other";
     }
 
@@ -157,7 +166,7 @@ sealed class HwinfoSource : IDisposable
             string hardware = FixName(hardwareRaw).Trim();
             string label = FixName(labelRaw).Trim();
             if (label.Length == 0) label = type;
-            string category = HardwareCategory(hardware);
+            string category = HardwareCategory(hardware, label);
             string normalizedLabel = label.ToLowerInvariant().Replace(" ", "").Replace("-", "");
             if (category == "cpu" && type == "Load" &&
                 (normalizedLabel == "totalcpuusage" || normalizedLabel == "cpu总使用率")) label = "CPU Total";
