@@ -27,6 +27,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
@@ -96,7 +97,8 @@ public final class LanSharePanel extends LinearLayout {
         addView(codeLabel, new LayoutParams(-1, -2));
 
         LinearLayout actions = new LinearLayout(activity);
-        actions.setOrientation(HORIZONTAL);        chooseButton = button("选择目录");
+        actions.setOrientation(HORIZONTAL);
+        chooseButton = button("选择目录");
         shareButton = button("开启共享");
         actions.addView(chooseButton, new LayoutParams(0, dp(compact ? 38 : 44), 1));
         LayoutParams gap = new LayoutParams(dp(6), 1);
