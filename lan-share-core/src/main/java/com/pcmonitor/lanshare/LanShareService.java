@@ -111,7 +111,9 @@ public final class LanShareService extends Service {
 
     private void startAsForeground(int duration) {
         String title = "PC Monitor 局域网共享";
-        String body = duration > 0 ? "只读共享已开启 · " + duration + " 分钟后自动关闭" : "只读共享已开启 · 手动关闭前持续运行";
+        boolean writable = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("allow_changes", false);
+        String permission = writable ? "允许更改" : "只读";
+        String body = duration > 0 ? permission + "共享已开启 · " + duration + " 分钟后自动关闭" : permission + "共享已开启 · 手动关闭前持续运行";
         Intent stopIntent = new Intent(this, LanShareService.class).setAction(ACTION_STOP);
         PendingIntent stopPending = PendingIntent.getService(this, 8767, stopIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
