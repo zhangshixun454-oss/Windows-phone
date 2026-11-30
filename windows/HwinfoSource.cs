@@ -104,9 +104,6 @@ sealed class HwinfoSource : IDisposable
         if (h.StartsWith("cpu", StringComparison.Ordinal) || h.Contains("processor")) return "cpu";
         if (h.StartsWith("gpu", StringComparison.Ordinal) || h.Contains("radeon") ||
             h.Contains("geforce") || h.Contains("nvidia") || h.Contains("graphics")) return "gpu";
-        if (h.Contains("dimm") || h.Contains("ddr") || h.Contains("memory module") ||
-            h.StartsWith("ram", StringComparison.Ordinal) || h.Contains("spd hub") ||
-            h.Contains("physical memory") || h.Contains("total memory")) return "ram";
         return "other";
     }
 
