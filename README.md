@@ -1,47 +1,65 @@
-# PC Monitor + LAN Share
+# PC Monitor V2.2.0 + LAN Share
 
-This repository combines the PC Monitor V2.1.4 Android source baseline, with V2.1.5 sensor and LAN transfer fixes plus V2.1.7 playback smoothness fixes, a standalone Android LAN Share app, and the Windows HWiNFO PC Monitor with read-only LAN file sharing.
+PC Monitor combines Windows hardware monitoring with a cross-platform LAN file browser for Windows and Android. Android builds retain the supplied V2.1.4 source baseline and its sensor bindings, with subsequent temperature, media playback, and file-sharing fixes. The Windows 10/11 and Windows 7 editions are built as separate projects.
 
-## Build outputs (GitHub Actions)
+## Build outputs
 
-- `PCMonitor-Standard-V2.1.7.apk` — existing standard Android build.
-- `PCMonitor-ZFlip5-Cover-V2.1.7-LANShare.apk` — PC Monitor V2.1.4 with an additional LAN Share page for the Galaxy Z Flip5 cover-screen edition.
-- `PCMonitor-LAN-Share-V1.0.2.apk` — standalone Android LAN Share app.
-- Windows modern edition — .NET 10 self-contained x64 EXE for Windows 10/11.
-- Windows 7 compatibility edition — .NET 6 self-contained x64 EXE targeting Windows 7 SP1. This uses the older HWiNFO shared-memory adapter and HWiNFO as its sensor source.
+- `PCMonitor-Standard-V2.2.0.apk` — Android standard monitor edition.
+- `PCMonitor-ZFlip5-Cover-V2.2.0.apk` — Android Z Flip5 cover-screen edition; retains four swipe pages (hardware monitor, clock/weather, dynamic wallpaper, LAN Share).
+- `PCMonitor-LAN-Share-V1.1.0.apk` — standalone Android file-sharing app.
+- `PCMonitor-Windows10-11-V1.2.0.exe` — .NET 10 self-contained x64 Windows 10/11 edition.
+- `PCMonitor-Windows7-SP1-V1.1.0.exe` — separate .NET 6 self-contained x64 Windows 7 SP1 compatibility edition.
 
-## LAN Share behavior
+## LAN discovery and pairing
 
-- Windows starts its LAN API and UDP discovery listener when PC Monitor starts. Select one folder to make it available; no folder outside that root is exposed.
-- Android sharing is opt-in. The user selects a folder, chooses 5 minutes, 10 minutes, or unlimited, and confirms before the foreground sharing service starts.
-- Both directions are read-only: browse folders and download files. Remote devices cannot upload, rename, modify, or delete shared files.
-- Android-to-Android discovery, pairing, folder browsing, and download are supported in the Android sharing page.
-- Android and Windows download clients display transferred bytes, percentage (when file size is known), and live transfer speed.
-- Pairing requires the 6-digit code shown by the sharing device. Tokens are valid only for the current running share/server session.
+- Windows starts its LAN API and UDP discovery listener when PC Monitor starts.
+- Android sharing is opt-in. The user chooses a folder, chooses 5 minutes, 10 minutes, or unlimited, and confirms before the foreground sharing service starts.
+- Windows and Android discover both Windows and Android sharing devices on the same local network.
+- A six-digit code is required for first pairing. Device tokens are persisted locally so switching pages or restarting an app does not normally require pairing again. Explicit disconnect/revocation removes the token.
 - Windows PC Monitor: TCP 8765, UDP discovery 8766.
 - Android LAN Share server: TCP 8767, UDP discovery 8766.
-- The Windows firewall helper adds TCP 8765 and UDP 8766 rules limited to the local subnet and Private profile. Android uses local-network sockets; Android 16 opt-in Local Network Protection may require granting Nearby devices permission.
+- Windows 10/11 and Windows 7 are separate builds; the older compatibility build uses the HWiNFO shared-memory adapter.
 
-## Android source
+## File browser and operations
 
-`android-standard/` preserves the supplied V2.1.4 source baseline and adds the V2.1.5 CPU Package / SPD Hub temperature and LAN transfer fixes. `lan-share-core/` contains the shared transport and UI module. Its existing package IDs, sensor mappings, monitoring UI, weather/clock page, and wallpaper page are preserved. The LAN Share page is added to the cover flavor only. `lan-share-core/` is shared with the standalone app under `android-lan-share/`.
+Both platforms provide a light, Explorer-style file browser with a device tree, folder navigation, search, refresh, sorting, and file details.
 
-Build requirements: JDK 17, Gradle 8.11.1, Android SDK 36, Android Gradle Plugin 8.10.1.
+Supported operations on a paired remote share:
+- Browse and download files.
+- Create folders, cut, copy, paste, rename, and delete when the remote device has enabled write access.
+- Import local files to the currently browsed remote folder.
+- Windows Explorer drag-and-drop import to the current remote folder.
+- Select a file with one click and use the Download command. Double-clicking a folder opens it; double-clicking a file does not start a download.
 
-## Windows source
+The local download folder can be configured once in Settings on each device. Later downloads use that folder by default. A running download displays only transferred bytes / total bytes and current speed. The Stop button cancels the download and removes its incomplete local file.
 
-`windows/PCMonitor.csproj` is the modern .NET 10 edition and retains the HWiNFO 4.0.0 adapter plus LibreHardwareMonitor fallback.
+## Share permissions
 
-`windows/PCMonitor.Win7.csproj` is the compatibility edition targeting `net6.0-windows7.0`; it uses `Hwinfo.SharedMemory.Net` 2.1.0 and HWiNFO Shared Memory. Windows 7 SP1 is out of support; this build is a compatibility target, not a currently supported or security-maintained OS recommendation. It requires the relevant Windows 7 SP1 servicing prerequisites and HWiNFO64.
+Each device controls write access to its own shared root:
+- **Read-only is the default.** Remote paired devices can browse and download only.
+- **Allow changes** enables remote folder creation, upload, copy/move, rename, and delete.
+- The server enforces the permission; hiding client buttons is not treated as access control.
+- Access is restricted to the user-selected share root. Windows rejects path traversal and reparse points; Android uses Storage Access Framework document URIs rooted at the selected tree.
 
-## Security notes
+Use only on a trusted private LAN. Pairing tokens are credentials; do not share them. The Windows firewall helper limits TCP 8765 and UDP 8766 rules to the local subnet and Private profile.
 
-Use only on a trusted private LAN. The share endpoints require a pairing token, are read-only, and reject remote clients outside private/link-local address ranges. Windows only exposes the folder explicitly selected in the desktop UI. Android only exposes the folder explicitly selected through the system folder picker and automatically stops at the chosen timeout unless unlimited was selected.
+## Android background persistence
 
+The clock/weather background and dynamic wallpaper are stored independently. The app persists the selected media URI and read permission. If a provider cannot grant persistent access, the selected media is copied to app-private storage as a fallback. On restart, the app restores the previous image/video source; if the original source is no longer readable, it displays a reselect prompt rather than silently replacing the background.
 
-## V2.1.7 playback smoothness fix
+Android page switching remains swipe-based and now uses short horizontal fade/slide transitions. Hardware polling is paused off the hardware-monitor page to avoid disturbing video playback.
 
-- Pause the 1-second PC hardware metrics polling loop while the user is on the clock/weather, dynamic wallpaper, or LAN Share page. Poll immediately when returning to the hardware monitor page.
-- Ignore any in-flight metrics response after navigating away from the hardware monitor page, preventing hidden monitor tiles and trend graphs from being updated over the video surface.
-- Update the clock text only when its displayed value changes; date, weather, and detail labels are no longer reset every second.
-- No video transcoding, frame-rate reduction, or change to the selected video files.
+## Build requirements
+
+Android: JDK 17, Gradle 8.11.1, Android SDK 36, Android Gradle Plugin 8.10.1.
+
+Windows 10/11: .NET 10 SDK.
+
+Windows 7 compatibility build: .NET 6 SDK and the Windows 7 SP1 servicing prerequisites. Windows 7 and .NET 6 are out of support; this build is for compatibility only and is not a security-maintained platform.
+
+## GitHub Actions
+
+- `.github/workflows/build-android.yml` builds the standard, cover-screen, and standalone APKs, then packages the source archive.
+- `.github/workflows/build-windows.yml` builds the separate Windows 10/11 and Windows 7 executables.
+
+CI compilation verifies buildability; it does not replace end-to-end testing on the actual Windows and Android devices and Wi-Fi network.
