@@ -546,6 +546,7 @@ public final class LanSharePanel extends LinearLayout {
         io.execute(() -> {
             String error = null;
             long transferred = 0L;
+            long transferStartedAt = SystemClock.elapsedRealtime();
             try {
                 String query = (fromAndroid ? "?doc=" : "?path=") + URLEncoder.encode(path, "UTF-8");
                 String url = "http://" + host + ":" + port + "/share/download" + query;
@@ -587,7 +588,9 @@ public final class LanSharePanel extends LinearLayout {
             activity.runOnUiThread(() -> {
                 if (message == null) {
                     transferProgress.setIndeterminate(false); transferProgress.setProgress(1000);
-                    transferStatus.setText("下载完成 · " + android.text.format.Formatter.formatFileSize(activity, done) + " · " + name);
+                    long averageSpeed = done * 1000L / Math.max(1L, SystemClock.elapsedRealtime() - transferStartedAt);
+                    transferStatus.setText("下载完成 · " + android.text.format.Formatter.formatFileSize(activity, done) +
+                            " · 平均 " + android.text.format.Formatter.formatFileSize(activity, averageSpeed) + "/s · " + name);
                     status.setText("下载完成：" + name);
                 } else {
                     transferProgress.setIndeterminate(false); transferProgress.setProgress(0);
