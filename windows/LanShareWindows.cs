@@ -327,7 +327,8 @@ sealed class AndroidRemoteBrowserForm : Form
     readonly string token;
     readonly HttpClient http = new() { Timeout = TimeSpan.FromMinutes(10) };
     readonly ListView list = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true };
-    readonly Label status = new() { Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft };
+    readonly Label status = new() { Dock = DockStyle.Top, Height = 30, TextAlign = ContentAlignment.MiddleLeft };
+    readonly ProgressBar transferProgress = new() { Dock = DockStyle.Bottom, Height = 18, Minimum = 0, Maximum = 1000, Visible = false };
     readonly Button back = new() { Text = "返回上级", Dock = DockStyle.Top, Height = 32 };
     string currentDoc = "";
     readonly Stack<string> parentDocs = new();
@@ -337,7 +338,10 @@ sealed class AndroidRemoteBrowserForm : Form
         this.host = host; this.port = port; this.token = token;
         Text = $"浏览手机共享 · {name}"; Width = 720; Height = 520; StartPosition = FormStartPosition.CenterParent;
         list.Columns.Add("名称", 420); list.Columns.Add("类型", 90); list.Columns.Add("大小", 130);
-        Controls.Add(list); Controls.Add(status); Controls.Add(back);
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 50 };
+        footer.Controls.Add(status);
+        footer.Controls.Add(transferProgress);
+        Controls.Add(list); Controls.Add(footer); Controls.Add(back);
         back.Click += async (_, _) => { if (parentDocs.Count > 0) currentDoc = parentDocs.Pop(); else currentDoc = ""; await LoadDirectory(); };
         list.DoubleClick += async (_, _) => await OpenSelected();
         Shown += async (_, _) => await LoadDirectory();
@@ -383,18 +387,39 @@ sealed class AndroidRemoteBrowserForm : Form
         using var save = new SaveFileDialog { FileName = item.Name, Title = "保存手机文件" };
         if (save.ShowDialog(this) != DialogResult.OK) return;
         status.Text = "正在下载：" + item.Name;
+        transferProgress.Visible = true;
+        transferProgress.Style = ProgressBarStyle.Continuous;
+        transferProgress.Value = 0;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{host}:{port}/share/download?doc={Uri.EscapeDataString(item.Doc)}");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
             response.EnsureSuccessStatusCode();
+            long total = item.Size > 0 ? item.Size : response.Content.Headers.ContentLength ?? -1L;
+            long transferred = 0L, lastBytes = 0L, lastUpdate = 0L;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             await using var input = await response.Content.ReadAsStreamAsync();
             await using var output = new FileStream(save.FileName, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
-            await input.CopyToAsync(output, 64 * 1024);
-            status.Text = "下载完成：" + save.FileName;
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+            {
+                await output.WriteAsync(buffer.AsMemory(0, read));
+                transferred += read;
+                long now = clock.ElapsedMilliseconds;
+                if (now - lastUpdate >= 300)
+                {
+                    long speed = (transferred - lastBytes) * 1000L / Math.Max(1L, now - lastUpdate);
+                    if (total > 0) transferProgress.Value = (int)Math.Clamp(transferred * 1000L / total, 0L, 1000L);
+                    status.Text = $"下载中：{FormatSize(transferred)}" + (total > 0 ? $" / {FormatSize(total)}" : "") + $" · {FormatSize(speed)}/s";
+                    lastBytes = transferred; lastUpdate = now;
+                }
+            }
+            transferProgress.Value = 1000;
+            status.Text = $"下载完成：{FormatSize(transferred)} · {save.FileName}";
         }
-        catch (Exception e) { status.Text = "下载失败：" + e.Message; }
+        catch (Exception e) { transferProgress.Value = 0; status.Text = "下载失败：" + e.Message; }
     }
 
     static string FormatSize(long size)
