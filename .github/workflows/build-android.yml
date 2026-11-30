@@ -70,3 +70,13 @@ jobs:
           path: dist/android/*.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Package complete source archive
+        run: |
+          mkdir -p dist/source
+          zip -qr dist/source/PCMonitor-V2.1.5-LANShare-Source.zip android-standard android-lan-share lan-share-core windows .github README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-V2.1.5-LANShare-Source
+          path: dist/source/*.zip
+          if-no-files-found: error
+          retention-days: 14
