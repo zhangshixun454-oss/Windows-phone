@@ -108,6 +108,7 @@ public final class LanSharePanel extends LinearLayout {
     private boolean remoteAndroid, remoteLoading;
     private int remoteGeneration;
     private final ArrayDeque<String> remoteParents = new ArrayDeque<>();
+    private final ArrayDeque<String> remoteForwardPaths = new ArrayDeque<>();
 
     public LanSharePanel(Activity activity, boolean compact) {
         super(activity);
@@ -705,6 +706,33 @@ public final class LanSharePanel extends LinearLayout {
         });
     }
 
+    private void navigateHistory(int direction) {
+        if (direction < 0) { navigateUp(); return; }
+        if (remoteForwardPaths.isEmpty()) return;
+        remoteParents.push(remotePath);
+        remotePath = remoteForwardPaths.pop();
+        loadRemote();
+    }
+
+    private void navigateUp() {
+        if (remotePath.isEmpty()) return;
+        remoteForwardPaths.push(remotePath);
+        if (!remoteParents.isEmpty()) remotePath = remoteParents.pop();
+        else if (!remoteAndroid) {
+            int slash = remotePath.lastIndexOf('/');
+            remotePath = slash < 0 ? "" : remotePath.substring(0, slash);
+        } else remotePath = "";
+        loadRemote();
+    }
+
+    private void openRemoteDirectory(RemoteItem item) {
+        if (!item.isDirectory) return;
+        remoteParents.push(remotePath);
+        remoteForwardPaths.clear();
+        remotePath = item.path;
+        loadRemote();
+    }
+
     private void loadRemote() {
         if (remoteHost.isEmpty() || remoteToken.isEmpty() || remoteLoading) return;
         remoteLoading = true;
@@ -713,134 +741,381 @@ public final class LanSharePanel extends LinearLayout {
         final int port = remotePort;
         final boolean fromAndroid = remoteAndroid;
         remoteTitle.setText((fromAndroid ? "手机 · " : "电脑 · ") + (selectedDevice == null ? host : selectedDevice.name));
-        remoteBackButton.setVisibility(remotePath.isEmpty() ? GONE : VISIBLE);
-        disconnectButton.setVisibility(remoteToken.isEmpty() ? GONE : VISIBLE);
+        navUpButton.setEnabled(!remotePath.isEmpty());
+        navBackButton.setEnabled(!remoteParents.isEmpty());
+        navForwardButton.setEnabled(!remoteForwardPaths.isEmpty());
+        disconnectButton.setVisibility(VISIBLE);
         remoteList.removeAllViews(); addEmpty(remoteList, "正在读取目录…");
         io.execute(() -> {
-            JSONObject result = null; String error = null;
+            JSONObject result = null, info = null; String error = null;
             try {
-                JSONObject info = requestJson(host, port, "/share/info", token, null, false);
+                info = requestJson(host, port, "/share/info", token, null, false);
                 if (!info.optBoolean("ready", false)) throw new Exception(fromAndroid ? "手机共享已停止" : "Windows 尚未选择共享目录");
                 String query = fromAndroid
                         ? (pathAtRequest.isEmpty() ? "" : "?doc=" + URLEncoder.encode(pathAtRequest, "UTF-8"))
                         : "?path=" + URLEncoder.encode(pathAtRequest, "UTF-8");
                 result = requestJson(host, port, "/share/list" + query, token, null, false);
             } catch (Exception e) { error = e.getMessage(); }
-            final JSONObject snapshot = result; final String message = error;
+            final JSONObject snapshot = result, infoSnapshot = info; final String message = error;
             activity.runOnUiThread(() -> {
                 if (requestGeneration != remoteGeneration) return;
                 remoteLoading = false;
                 if (destroyed) return;
-                remoteList.removeAllViews();
                 if (message != null) {
-                    addEmpty(remoteList, "读取失败：" + message);
+                    remoteList.removeAllViews(); addEmpty(remoteList, "读取失败：" + message);
                     if (message.contains("HTTP 401") && selectedDevice != null) {
                         forgetConnection(selectedDevice);
                         remoteToken = "";
                         disconnectButton.setVisibility(GONE);
                         pairDeviceDialog(selectedDevice);
                     }
+                    updateToolPermissions();
                     return;
                 }
-                JSONArray items = snapshot.optJSONArray("items");
-                if (items == null || items.length() == 0) addEmpty(remoteList, "此目录为空");
-                else for (int i = 0; i < items.length(); i++) {
+                remoteWritable = infoSnapshot != null && infoSnapshot.optBoolean("writable", false);
+                remoteItems.clear();
+                JSONArray items = snapshot == null ? null : snapshot.optJSONArray("items");
+                if (items != null) for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i); if (item == null) continue;
                     String name = item.optString("name", "未命名文件");
                     boolean directory = item.optBoolean("isDirectory", false);
                     String itemPath = fromAndroid ? item.optString("doc", "") : item.optString("path", "");
                     long size = item.optLong("size", 0L);
-                    String label = (directory ? "📁  " : "📄  ") + name + (directory ? "" : "  ·  " + android.text.format.Formatter.formatFileSize(activity, size));
-                    addRow(remoteList, label, true, () -> {
-                        if (directory) {
-                            if (remoteAndroid) remoteParents.push(remotePath);
-                            remotePath = itemPath; loadRemote();
-                        } else beginDownload(itemPath, name, size);
-                    });
+                    long modified = item.optLong("lastModified", 0L);
+                    remoteItems.add(new RemoteItem(name, itemPath, directory, size, modified));
                 }
-                status.setText((fromAndroid ? "已连接手机共享：" : "已连接 Windows 文件共享：") + host);
+                selectedRemoteItem = null;
+                renderRemoteItems();
+                updateToolPermissions();
+                status.setText((fromAndroid ? "已连接手机共享：" : "已连接 Windows 文件共享：") + host +
+                        " · " + (remoteWritable ? "允许更改" : "只读"));
             });
         });
     }
 
-    private void beginDownload(String path, String name, long size) {
-        pendingDownloadPath = path; pendingDownloadName = name; pendingDownloadSize = size;
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/octet-stream");
-        i.putExtra(Intent.EXTRA_TITLE, name);
-        try { activity.startActivityForResult(i, REQUEST_DOWNLOAD); }
-        catch (Exception e) { Toast.makeText(activity, "无法打开系统保存位置选择器", Toast.LENGTH_LONG).show(); }
+    private void renderRemoteItems() {
+        remoteList.removeAllViews();
+        remoteRows.clear();
+        String query = searchBox == null ? "" : searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
+        int shown = 0;
+        for (RemoteItem item : remoteItems) {
+            if (!query.isEmpty() && !item.name.toLowerCase(Locale.ROOT).contains(query)) continue;
+            String key = item.path;
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(VERTICAL);
+            row.setPadding(dp(5), dp(compact ? 4 : 7), dp(4), dp(compact ? 4 : 7));
+            row.setBackgroundColor(selectedRemoteItem != null && selectedRemoteItem.path.equals(key) ? 0xffd8eaff : Color.WHITE);
+            TextView name = text((item.isDirectory ? "📁  " : "📄  ") + item.name, compact ? 9 : 12, 0xff172334, true);
+            name.setMaxLines(1); name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(name, new LayoutParams(-1, -2));
+            String meta = item.isDirectory ? "文件夹" : "文件 · " + android.text.format.Formatter.formatFileSize(activity, item.size);
+            if (item.lastModified > 0) meta += " · " + new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new java.util.Date(item.lastModified));
+            TextView detail = text(meta, compact ? 7 : 9, 0xff6d7b8c, false);
+            row.addView(detail, new LayoutParams(-1, -2));
+            LayoutParams lp = new LayoutParams(-1, -2); lp.bottomMargin = dp(1);
+            remoteList.addView(row, lp);
+            remoteRows.put(key, row);
+            row.setOnClickListener(v -> {
+                long now = SystemClock.uptimeMillis();
+                boolean doubleTap = key.equals(lastTappedItem) && now - lastTappedAt <= 420;
+                selectedRemoteItem = item;
+                lastTappedItem = key; lastTappedAt = now;
+                for (Map.Entry<String, View> entry : remoteRows.entrySet())
+                    entry.getValue().setBackgroundColor(entry.getKey().equals(key) ? 0xffd8eaff : Color.WHITE);
+                updateToolPermissions();
+                if (doubleTap && item.isDirectory) {
+                    lastTappedItem = "";
+                    openRemoteDirectory(item);
+                }
+            });
+            shown++;
+        }
+        if (shown == 0) addEmpty(remoteList, query.isEmpty() ? "此目录为空" : "没有匹配的文件");
     }
 
-    private void downloadTo(Uri destination) {
-        final String path = pendingDownloadPath, name = pendingDownloadName;
-        final long expectedSize = pendingDownloadSize;
+    private void updateToolPermissions() {
+        boolean connected = !remoteToken.isEmpty() && selectedDevice != null;
+        for (Button b : writeButtons) b.setEnabled(connected && remoteWritable);
+        boolean fileSelected = selectedRemoteItem != null && !selectedRemoteItem.isDirectory;
+        // Download is the eighth toolbar button; search is always available.
+        if (toolbar != null && toolbar.getChildCount() > 0) {
+            LinearLayout lastRow = (LinearLayout) toolbar.getChildAt(toolbar.getChildCount() - 1);
+            int downloadIndex = compact ? 2 : 7;
+            if (lastRow.getChildCount() > downloadIndex) lastRow.getChildAt(downloadIndex).setEnabled(connected && fileSelected);
+        }
+        navBackButton.setEnabled(!remoteParents.isEmpty());
+        navForwardButton.setEnabled(!remoteForwardPaths.isEmpty());
+        navUpButton.setEnabled(!remotePath.isEmpty());
+    }
+
+    private void createRemoteFolder() {
+        if (!remoteWritable || selectedDevice == null) return;
+        EditText input = new EditText(activity); input.setSingleLine(true); input.setHint("文件夹名称");
+        new AlertDialog.Builder(activity).setTitle("新建文件夹").setView(input)
+                .setPositiveButton("创建", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty() || name.contains("/") || name.contains("\\\\")) { Toast.makeText(activity, "文件夹名称无效", Toast.LENGTH_SHORT).show(); return; }
+                    JSONObject body = new JSONObject();
+                    try {
+                        body.put("op", "mkdir");
+                        if (remoteAndroid) body.put("parent", remotePath); else body.put("path", remotePath);
+                        body.put("name", name);
+                    } catch (Exception ignored) { }
+                    runRemoteOperation(body, "已创建文件夹");
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void setClipboard(String operation) {
+        if (!remoteWritable || selectedRemoteItem == null) return;
+        clipboardOperation = operation;
+        clipboardPath = selectedRemoteItem.path;
+        clipboardParent = remotePath;
+        clipboardName = selectedRemoteItem.name;
+        Toast.makeText(activity, (operation.equals("move") ? "已剪切：" : "已复制：") + clipboardName, Toast.LENGTH_SHORT).show();
+    }
+
+    private void pasteRemoteItem() {
+        if (!remoteWritable || clipboardOperation.isEmpty() || selectedDevice == null) return;
+        JSONObject body = new JSONObject();
+        try {
+            body.put("op", clipboardOperation);
+            if (remoteAndroid) {
+                body.put("doc", clipboardPath);
+                body.put("sourceParent", clipboardParent);
+                body.put("destination", remotePath);
+            } else {
+                body.put("path", clipboardPath);
+                body.put("destination", remotePath);
+            }
+        } catch (Exception ignored) { }
+        runRemoteOperation(body, clipboardOperation.equals("move") ? "已移动" : "已复制");
+        if (clipboardOperation.equals("move")) { clipboardOperation = ""; clipboardPath = ""; }
+    }
+
+    private void renameRemoteItem() {
+        if (!remoteWritable || selectedRemoteItem == null) return;
+        EditText input = new EditText(activity); input.setSingleLine(true); input.setText(selectedRemoteItem.name);
+        new AlertDialog.Builder(activity).setTitle("重命名").setView(input)
+                .setPositiveButton("确定", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty() || name.contains("/") || name.contains("\\\\")) return;
+                    JSONObject body = new JSONObject();
+                    try { body.put("op", "rename"); body.put(remoteAndroid ? "doc" : "path", selectedRemoteItem.path); body.put("name", name); }
+                    catch (Exception ignored) { }
+                    runRemoteOperation(body, "已重命名");
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void deleteRemoteItem() {
+        if (!remoteWritable || selectedRemoteItem == null) return;
+        RemoteItem item = selectedRemoteItem;
+        new AlertDialog.Builder(activity).setTitle("删除确认")
+                .setMessage("确定删除「" + item.name + "」吗？此操作无法撤销。")
+                .setPositiveButton("删除", (d, w) -> {
+                    JSONObject body = new JSONObject();
+                    try { body.put("op", "delete"); body.put(remoteAndroid ? "doc" : "path", item.path); }
+                    catch (Exception ignored) { }
+                    runRemoteOperation(body, "已删除");
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void runRemoteOperation(JSONObject body, String success) {
+        if (selectedDevice == null || remoteToken.isEmpty()) return;
         final String host = remoteHost, token = remoteToken;
         final int port = remotePort;
-        final boolean fromAndroid = remoteAndroid;
-        pendingDownloadPath = ""; pendingDownloadName = ""; pendingDownloadSize = 0L;
-        if (path.isEmpty()) return;
-        activity.runOnUiThread(() -> {
-            status.setText("正在下载：" + name);
-            transferProgress.setIndeterminate(false); transferProgress.setProgress(0);
-            transferStatus.setText("下载准备中：" + name);
-        });
         io.execute(() -> {
             String error = null;
-            long transferred = 0L;
-            long transferStartedAt = SystemClock.elapsedRealtime();
+            try { requestJsonPost(host, port, "/share/ops", token, body); }
+            catch (Exception e) { error = e.getMessage(); }
+            final String message = error;
+            activity.runOnUiThread(() -> {
+                if (destroyed) return;
+                if (message != null) Toast.makeText(activity, "操作失败：" + message, Toast.LENGTH_LONG).show();
+                else Toast.makeText(activity, success, Toast.LENGTH_SHORT).show();
+                loadRemote();
+            });
+        });
+    }
+
+    private void downloadSelected() {
+        if (selectedRemoteItem == null || selectedRemoteItem.isDirectory) {
+            Toast.makeText(activity, "请先单击选中一个文件", Toast.LENGTH_SHORT).show(); return;
+        }
+        if (downloadTreeUriText.isEmpty()) {
+            pendingDownloadPath = selectedRemoteItem.path;
+            pendingDownloadName = selectedRemoteItem.name;
+            pendingDownloadSize = selectedRemoteItem.size;
+            chooseDownloadFolder();
+            return;
+        }
+        startDownloadToDefaultFolder();
+    }
+
+    private void startDownloadToDefaultFolder() {
+        if (selectedRemoteItem == null || selectedRemoteItem.isDirectory || selectedDevice == null || remoteToken.isEmpty()) return;
+        final RemoteItem item = selectedRemoteItem;
+        final String host = remoteHost, token = remoteToken, treeText = downloadTreeUriText;
+        final int port = remotePort;
+        final boolean fromAndroid = remoteAndroid;
+        cancelDownload.set(false);
+        cancelDownloadButton.setVisibility(VISIBLE);
+        transferStatus.setText("0B/" + formatCompactSize(item.size) + " · 0B/s");
+        transferIo.execute(() -> {
+            String error = null;
+            long transferred = 0L, lastBytes = 0L, lastAt = SystemClock.elapsedRealtime();
+            Uri partial = null;
+            HttpURLConnection connection = null;
             try {
-                String query = (fromAndroid ? "?doc=" : "?path=") + URLEncoder.encode(path, "UTF-8");
-                String url = "http://" + host + ":" + port + "/share/download" + query;
-                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(60_000); c.setRequestProperty("Authorization", "Bearer " + token);
-                try {
-                    int code = c.getResponseCode(); if (code != 200) throw new IOException("HTTP " + code);
-                    long total = c.getContentLengthLong();
-                    if (total <= 0) total = expectedSize;
-                    final long totalBytes = total;
-                    try (InputStream in = c.getInputStream(); OutputStream out = activity.getContentResolver().openOutputStream(destination, "w")) {
-                        if (out == null) throw new IOException("无法写入目标文件");
-                        byte[] buffer = new byte[64 * 1024]; int n;
-                        long lastUi = SystemClock.elapsedRealtime(), lastBytes = 0L;
-                        while ((n = in.read(buffer)) != -1) {
-                            if (n <= 0) continue;
-                            out.write(buffer, 0, n); transferred += n;
-                            long now = SystemClock.elapsedRealtime();
-                            if (now - lastUi >= 300) {
-                                long speed = (transferred - lastBytes) * 1000L / Math.max(1L, now - lastUi);
-                                long current = transferred;
-                                int progress = totalBytes > 0 ? (int)Math.min(1000L, current * 1000L / totalBytes) : 0;
-                                activity.runOnUiThread(() -> {
-                                    transferProgress.setIndeterminate(totalBytes <= 0);
-                                    if (totalBytes > 0) transferProgress.setProgress(progress);
-                                    transferStatus.setText("下载中 · " + android.text.format.Formatter.formatFileSize(activity, current) +
-                                            (totalBytes > 0 ? " / " + android.text.format.Formatter.formatFileSize(activity, totalBytes) : "") +
-                                            " · " + android.text.format.Formatter.formatFileSize(activity, speed) + "/s");
-                                });
-                                lastUi = now; lastBytes = current;
-                            }
+                Uri tree = Uri.parse(treeText);
+                String rootId = DocumentsContract.getTreeDocumentId(tree);
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId);
+                String tempName = item.name + ".pcmonitor-" + System.currentTimeMillis() + ".part";
+                partial = DocumentsContract.createDocument(activity.getContentResolver(), parent, "application/octet-stream", tempName);
+                if (partial == null) throw new IOException("无法在默认下载文件夹创建文件");
+                activePartialDownloadUri = partial;
+                String query = (fromAndroid ? "?doc=" : "?path=") + URLEncoder.encode(item.path, "UTF-8");
+                connection = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/download" + query).openConnection();
+                activeDownloadConnection = connection;
+                connection.setConnectTimeout(8000); connection.setReadTimeout(60_000);
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+                int code = connection.getResponseCode();
+                if (code != 200) throw new IOException("HTTP " + code);
+                long total = connection.getContentLengthLong() > 0 ? connection.getContentLengthLong() : item.size;
+                try (InputStream in = connection.getInputStream();
+                     OutputStream out = activity.getContentResolver().openOutputStream(partial, "w")) {
+                    if (out == null) throw new IOException("无法写入默认下载文件夹");
+                    byte[] buffer = new byte[64 * 1024]; int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        if (cancelDownload.get()) throw new IOException("download_aborted");
+                        if (n <= 0) continue;
+                        out.write(buffer, 0, n); transferred += n;
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - lastAt >= 300) {
+                            long speed = (transferred - lastBytes) * 1000L / Math.max(1L, now - lastAt);
+                            String line = formatCompactSize(transferred) + "/" + formatCompactSize(total) + " · " + formatCompactSize(speed) + "/s";
+                            activity.runOnUiThread(() -> transferStatus.setText(line));
+                            lastAt = now; lastBytes = transferred;
                         }
-                        out.flush();
                     }
-                } finally { c.disconnect(); }
-            } catch (Exception e) { error = e.getMessage(); }
+                    out.flush();
+                }
+                if (cancelDownload.get()) throw new IOException("download_aborted");
+                String finalName = uniqueDownloadName(tree, item.name);
+                Uri renamed = DocumentsContract.renameDocument(activity.getContentResolver(), partial, finalName);
+                if (renamed == null) throw new IOException("无法完成文件重命名");
+                partial = null;
+            } catch (Exception e) {
+                error = cancelDownload.get() || "download_aborted".equals(e.getMessage()) ? "download_aborted" : e.getMessage();
+            } finally {
+                if (connection != null) connection.disconnect();
+                activeDownloadConnection = null;
+                if (partial != null) try { DocumentsContract.deleteDocument(activity.getContentResolver(), partial); } catch (Exception ignored) { }
+                activePartialDownloadUri = null;
+            }
             final String message = error;
             final long done = transferred;
             activity.runOnUiThread(() -> {
+                cancelDownloadButton.setVisibility(GONE);
                 if (message == null) {
-                    transferProgress.setIndeterminate(false); transferProgress.setProgress(1000);
-                    long averageSpeed = done * 1000L / Math.max(1L, SystemClock.elapsedRealtime() - transferStartedAt);
-                    transferStatus.setText("下载完成 · " + android.text.format.Formatter.formatFileSize(activity, done) +
-                            " · 平均 " + android.text.format.Formatter.formatFileSize(activity, averageSpeed) + "/s · " + name);
-                    status.setText("下载完成：" + name);
+                    transferStatus.setText(formatCompactSize(done) + "/" + formatCompactSize(item.size) + " · 完成");
+                    status.setText("下载完成：" + item.name);
+                } else if (message.equals("download_aborted")) {
+                    transferStatus.setText("下载已中止");
+                    status.setText("已中止下载并删除未完成文件");
                 } else {
-                    transferProgress.setIndeterminate(false); transferProgress.setProgress(0);
-                    transferStatus.setText("下载失败 · " + message);
+                    transferStatus.setText("下载失败：" + message);
                     status.setText("下载失败：" + message);
                 }
             });
         });
+    }
+
+    private String uniqueDownloadName(Uri tree, String requested) throws Exception {
+        ArrayList<String> names = new ArrayList<>();
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+        try (android.database.Cursor c = activity.getContentResolver().query(children,
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            if (c != null) while (c.moveToNext()) names.add(c.getString(0));
+        }
+        if (!names.contains(requested)) return requested;
+        int dot = requested.lastIndexOf('.');
+        String base = dot > 0 ? requested.substring(0, dot) : requested;
+        String ext = dot > 0 ? requested.substring(dot) : "";
+        for (int i = 1; i < 10000; i++) {
+            String candidate = base + " (" + i + ")" + ext;
+            if (!names.contains(candidate)) return candidate;
+        }
+        throw new IOException("下载目录中同名文件过多");
+    }
+
+    private void abortDownload() {
+        cancelDownload.set(true);
+        HttpURLConnection c = activeDownloadConnection;
+        if (c != null) c.disconnect();
+        cancelDownloadButton.setEnabled(false);
+        cancelDownloadButton.setText("停止中");
+    }
+
+    private void uploadToRemote(Uri uri) {
+        if (selectedDevice == null || remoteToken.isEmpty() || !remoteWritable) return;
+        String name = "upload.bin"; long size = -1;
+        try (android.database.Cursor c = activity.getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                name = c.getString(0);
+                if (!c.isNull(1)) size = c.getLong(1);
+            }
+        } catch (Exception ignored) { }
+        if (size < 0) { Toast.makeText(activity, "无法读取文件大小，暂不支持导入该文件", Toast.LENGTH_LONG).show(); return; }
+        final String fileName = name, host = remoteHost, token = remoteToken, parentPath = remotePath;
+        final long fileSize = size; final int port = remotePort; final boolean toAndroid = remoteAndroid;
+        transferStatus.setText("0B/" + formatCompactSize(fileSize) + " · 0B/s");
+        transferIo.execute(() -> {
+            String error = null; long sent = 0, lastBytes = 0, lastAt = SystemClock.elapsedRealtime();
+            HttpURLConnection c = null;
+            try {
+                String query = (toAndroid ? "?doc=" : "?path=") + URLEncoder.encode(parentPath, "UTF-8") + "&name=" + URLEncoder.encode(fileName, "UTF-8");
+                c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/upload" + query).openConnection();
+                c.setConnectTimeout(8000); c.setReadTimeout(60_000); c.setRequestMethod("POST"); c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(fileSize); c.setRequestProperty("Authorization", "Bearer " + token);
+                c.setRequestProperty("Content-Type", "application/octet-stream");
+                try (InputStream in = activity.getContentResolver().openInputStream(uri); OutputStream out = c.getOutputStream()) {
+                    if (in == null) throw new IOException("无法读取本地文件");
+                    byte[] buffer = new byte[64 * 1024]; int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        if (n <= 0) continue;
+                        out.write(buffer, 0, n); sent += n;
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - lastAt >= 300) {
+                            long speed = (sent - lastBytes) * 1000L / Math.max(1L, now - lastAt);
+                            String line = formatCompactSize(sent) + "/" + formatCompactSize(fileSize) + " · " + formatCompactSize(speed) + "/s";
+                            activity.runOnUiThread(() -> transferStatus.setText(line));
+                            lastAt = now; lastBytes = sent;
+                        }
+                    }
+                }
+                int code = c.getResponseCode();
+                if (code != 201 && code != 200) throw new IOException("HTTP " + code);
+            } catch (Exception e) { error = e.getMessage(); }
+            finally { if (c != null) c.disconnect(); }
+            final String message = error;
+            activity.runOnUiThread(() -> {
+                if (message != null) transferStatus.setText("导入失败：" + message);
+                else { transferStatus.setText(formatCompactSize(fileSize) + "/" + formatCompactSize(fileSize) + " · 完成"); loadRemote(); }
+            });
+        });
+    }
+
+    private void importLocalFile() {
+        chooseImportFile();
+    }
+
+    private String formatCompactSize(long bytes) {
+        if (bytes < 0) return "—";
+        String[] units = {"B", "KB", "MB", "GB", "TB"};
+        double value = bytes; int index = 0;
+        while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+        return index == 0 ? bytes + "B" : String.format(Locale.US, "%.1f%s", value, units[index]);
     }
 
     private void addEmpty(LinearLayout parent, String message) {
