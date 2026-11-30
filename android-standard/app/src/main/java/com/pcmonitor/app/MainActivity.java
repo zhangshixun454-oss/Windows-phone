@@ -115,7 +115,58 @@ public class MainActivity extends Activity {
  }).show();}
 void displayModeDialog(){String[] options={"简洁模式（CPU / 独显 GPU / RAM 三栏）","详细模式（可选择全部传感器）"};new AlertDialog.Builder(this).setTitle("硬件监控显示模式").setSingleChoiceItems(options,simpleMode?0:1,(d,w)->{boolean next=w==0;if(simpleMode!=next){simpleMode=next;prefs.edit().putBoolean(DISPLAY_MODE_KEY,simpleMode).apply();render();}d.dismiss();}).setNegativeButton("取消",null).show();}
 
- void showPage(int next){int maxPage=cover?3:2;if(next<0||next>maxPage||ambient==null)return;page=next;ui.removeCallbacks(tick);if(page==0&&active)ui.post(tick);top.setVisibility(page==0?View.VISIBLE:View.GONE);scroll.setVisibility(page==0?View.VISIBLE:View.GONE);ambient.frame.setVisibility(page==1||page==2?View.VISIBLE:View.GONE);if(page==1||page==2)ambient.show(page);if(sharePage!=null){sharePage.setVisibility(page==3?View.VISIBLE:View.GONE);if(page==3)sharePage.resume();else sharePage.pause();}applySystemBars();root.requestApplyInsets();if(page==0){updateHeader();scheduleLayoutRefresh();}}
+ View[] pageViews(int value){
+  if(value==0)return new View[]{top,scroll};
+  if(value==3&&sharePage!=null)return new View[]{sharePage};
+  return new View[]{ambient.frame};
+ }
+ void showPage(int next){
+  int maxPage=cover?3:2;
+  if(next<0||next>maxPage||ambient==null)return;
+  if(next==page){if(next==1||next==2)ambient.show(next);return;}
+  int previous=page, direction=next>previous?1:-1;
+  View[] oldViews=pageViews(previous), newViews=pageViews(next);
+  page=next;
+  ui.removeCallbacks(tick);
+  if(page==0&&active)ui.post(tick);
+  if(page==1||page==2)ambient.show(page);
+  if(sharePage!=null&&page==3)sharePage.resume();
+  if(previous==3&&sharePage!=null)sharePage.pause();
+
+  for(View v:newViews){
+   v.animate().cancel();
+   v.setVisibility(View.VISIBLE);
+   v.setAlpha(0f);
+   v.setTranslationX(direction*dp(24));
+   v.bringToFront();
+  }
+  if(page==0){scroll.bringToFront();top.bringToFront();}
+  if(page==1||page==2)ambient.frame.bringToFront();
+  if(page==3&&sharePage!=null)sharePage.bringToFront();
+
+  for(View v:oldViews){
+   boolean shared=false;
+   for(View n:newViews)if(v==n){shared=true;break;}
+   if(shared){
+    v.animate().cancel();
+    v.setAlpha(.82f);
+    v.animate().alpha(1f).translationX(0).setDuration(170).start();
+   }else{
+    v.animate().cancel();
+    v.animate().alpha(0f).translationX(-direction*dp(24)).setDuration(180).withEndAction(()->{
+     if(v.getParent()!=null){v.setVisibility(View.GONE);v.setAlpha(1f);v.setTranslationX(0);}
+     if(previous==1||previous==2)ambient.pause();
+    }).start();
+   }
+  }
+  for(View v:newViews){
+   boolean shared=false;
+   for(View o:oldViews)if(v==o){shared=true;break;}
+   if(!shared)v.animate().alpha(1f).translationX(0).setDuration(210).start();
+  }
+  applySystemBars();root.requestApplyInsets();
+  if(page==0){updateHeader();scheduleLayoutRefresh();}
+ }
  @Override public boolean dispatchTouchEvent(android.view.MotionEvent e){
   int action=e.getActionMasked();
   if(action==MotionEvent.ACTION_DOWN){swipeX=e.getX();swipeY=e.getY();swiping=false;swipeTracking=true;}
