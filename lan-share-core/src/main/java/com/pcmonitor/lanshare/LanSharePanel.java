@@ -607,7 +607,7 @@ public final class LanSharePanel extends LinearLayout {
         remoteLoading = false;
         selectedDevice = device;
         remoteHost = device.ip; remotePort = device.port; remoteAndroid = device.android;
-        remotePath = ""; remoteParents.clear();
+        remotePath = ""; remoteParents.clear(); remoteForwardPaths.clear(); remoteItems.clear(); selectedRemoteItem = null; remoteWritable = false;
         String token = savedToken(device);
         renderDevices();
         if (!token.isEmpty()) {
@@ -695,10 +695,10 @@ public final class LanSharePanel extends LinearLayout {
             forgetConnection(device);
             activity.runOnUiThread(() -> {
                 if (destroyed) return;
-                remoteToken = ""; remoteHost = ""; remotePath = ""; remoteParents.clear();
+                remoteToken = ""; remoteHost = ""; remotePath = ""; remoteParents.clear(); remoteForwardPaths.clear(); remoteItems.clear(); selectedRemoteItem = null; remoteWritable = false;
                 selectedDevice = null;
                 remoteTitle.setText("已断开连接");
-                disconnectButton.setVisibility(GONE); remoteBackButton.setVisibility(GONE);
+                disconnectButton.setVisibility(GONE); navUpButton.setEnabled(false); navBackButton.setEnabled(false); navForwardButton.setEnabled(false);
                 remoteList.removeAllViews(); addEmpty(remoteList, "已主动断开；下次连接需要重新输入访问码");
                 status.setText("已断开设备连接");
                 renderDevices();
@@ -1124,11 +1124,37 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     private void addRow(LinearLayout parent, String label, boolean clickable, Runnable action) {
-        TextView row = text(label, compact ? 10 : 12, 0xffd8e4ef, false);
+        TextView row = text(label, compact ? 10 : 12, 0xff26364a, false);
         row.setPadding(dp(7), dp(compact ? 4 : 7), dp(7), dp(compact ? 4 : 7));
-        row.setBackgroundColor(0xff1a2430);
+        row.setBackgroundColor(0xfff7f9fc);
         LayoutParams lp = new LayoutParams(-1, -2); lp.bottomMargin = dp(2); parent.addView(row, lp);
         if (clickable && action != null) { row.setClickable(true); row.setOnClickListener(v -> action.run()); }
+    }
+
+    private JSONObject requestJsonPost(String host, int port, String path, String token, JSONObject body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + path).openConnection();
+        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        c.setConnectTimeout(5000); c.setReadTimeout(30_000); c.setUseCaches(false);
+        c.setRequestMethod("POST"); c.setDoOutput(true); c.setFixedLengthStreamingMode(bytes.length);
+        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        c.setRequestProperty("Authorization", "Bearer " + token);
+        try {
+            try (OutputStream out = c.getOutputStream()) { out.write(bytes); }
+            int code = c.getResponseCode();
+            InputStream response = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            String text = "";
+            if (response != null) try (InputStream in = response; java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                byte[] b = new byte[4096]; int n;
+                while ((n = in.read(b)) != -1) { if (out.size() + n > 1_000_000) throw new IOException("响应过大"); out.write(b, 0, n); }
+                text = out.toString("UTF-8");
+            }
+            if (code < 200 || code >= 300) {
+                String error = "HTTP " + code;
+                try { error = new JSONObject(text).optString("error", error); } catch (Exception ignored) { }
+                throw new IOException(error);
+            }
+            return text.isEmpty() ? new JSONObject() : new JSONObject(text);
+        } finally { c.disconnect(); }
     }
 
     private JSONObject requestJson(String host, int port, String path, String token, String pin, boolean post) throws Exception {
@@ -1145,6 +1171,15 @@ public final class LanSharePanel extends LinearLayout {
                 return new JSONObject(out.toString("UTF-8"));
             }
         } finally { c.disconnect(); }
+    }
+
+    private static final class RemoteItem {
+        final String name, path;
+        final boolean isDirectory;
+        final long size, lastModified;
+        RemoteItem(String name, String path, boolean isDirectory, long size, long lastModified) {
+            this.name = name; this.path = path; this.isDirectory = isDirectory; this.size = size; this.lastModified = lastModified;
+        }
     }
 
     private static final class RemoteDevice {
