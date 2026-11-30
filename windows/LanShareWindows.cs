@@ -45,7 +45,7 @@ sealed partial class MainForm
     bool refreshingDevices, updatingDeviceList;
     ShareDevice? selectedRemoteDevice;
     RemoteShareItem? clipboardItem;
-    string clipboardOperation = "", remoteToken = "", remotePath = "";
+    string clipboardOperation = "", clipboardParent = "", remoteToken = "", remotePath = "";
     CancellationTokenSource? activeDownloadCts;
 
 
@@ -113,15 +113,46 @@ sealed partial class MainForm
         SetRemoteStatus("默认下载文件夹：" + downloadRoot);
     }
 
-    void OpenShareSettings()
+    void ShowShareSettingsDialog()
     {
-        string mode = shareWritable ? "允许更改" : "只读（默认）";
-        string[] options = { "选择本机共享文件夹", "设置下载文件夹", "共享权限：" + mode, "防火墙设置", "手动连接设备" };
-        var choice = MessageBox.Show(this,
-            "当前共享权限：" + mode + "\\n默认只读。切换为允许更改后，已配对设备可以在共享目录内新建、上传、重命名、复制、移动和删除。\\n\\n是：切换只读/允许更改；否：选择共享文件夹；取消：返回设置。",
-            "PC Monitor 设置", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
-        if (choice == DialogResult.Yes) SetShareWritable(!shareWritable);
-        else if (choice == DialogResult.No) ChooseShareFolder();
+        using var dialog = new Form { Text = "PC Monitor 设置", Width = 420, Height = 330, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(14), AutoScroll = true };
+        Button Add(string text, Action action)
+        {
+            var button = new Button { Text = text, Width = 360, Height = 38, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(2, 3, 2, 3) };
+            button.Click += (_, _) => { action(); };
+            panel.Controls.Add(button); return button;
+        }
+        Add("选择本机共享文件夹", ChooseShareFolder);
+        Add("设置默认下载文件夹", ChooseDownloadFolder);
+        Add("共享权限：" + (shareWritable ? "允许更改" : "只读（默认）"), () =>
+        {
+            var result = MessageBox.Show(dialog, shareWritable
+                ? "当前允许已配对设备修改共享文件。是否切换为只读？"
+                : "默认只读。是否允许已配对设备上传、新建、重命名、移动和删除共享文件？",
+                "共享权限", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (result == DialogResult.Yes) { SetShareWritable(!shareWritable); dialog.Close(); }
+        });
+        Add("防火墙设置", Firewall);
+        Add("手动连接设备", ManualConnectDevice);
+        dialog.Controls.Add(panel);
+        dialog.ShowDialog(this);
+    }
+
+    void ManualConnectDevice()
+    {
+        using var prompt = new Form { Text = "手动连接局域网设备", Width = 360, Height = 210, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var type = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+        type.Items.AddRange(new object[] { "Android 手机", "Windows 电脑" }); type.SelectedIndex = 0;
+        var ip = new TextBox { Dock = DockStyle.Top, PlaceholderText = "设备 IPv4 地址" };
+        var connect = new Button { Text = "继续配对", Dock = DockStyle.Bottom, Height = 34, DialogResult = DialogResult.OK };
+        prompt.Controls.Add(ip); prompt.Controls.Add(type); prompt.Controls.Add(connect); prompt.AcceptButton = connect;
+        if (prompt.ShowDialog(this) != DialogResult.OK) return;
+        string address = ip.Text.Trim();
+        if (!IPAddress.TryParse(address, out var parsed) || parsed.AddressFamily != AddressFamily.InterNetwork)
+        { MessageBox.Show(this, "请输入有效的 IPv4 地址。"); return; }
+        bool android = type.SelectedIndex == 0;
+        _ = SelectRemoteDeviceAsync(new ShareDevice(android ? "Android" : "Windows PC", address, android ? 8767 : 8765, android));
     }
 
     void ChooseShareFolder()
@@ -563,6 +594,8 @@ sealed partial class MainForm
         var button = new Button { Text = caption, AutoSize = true, Height = 32, Margin = new Padding(2, 0, 2, 0), Font = new Font("Microsoft YaHei UI", 9) };
         button.Click += async (_, _) => await action();
         panel.Controls.Add(button);
+        if (caption.Contains("下载")) remoteDownloadButton = button;
+        else if (!caption.Contains("搜索")) remoteWriteButtons.Add(button);
     }
 
     void AddCommand(FlowLayoutPanel panel, string caption, Action action)
@@ -570,6 +603,8 @@ sealed partial class MainForm
         var button = new Button { Text = caption, AutoSize = true, Height = 32, Margin = new Padding(2, 0, 2, 0), Font = new Font("Microsoft YaHei UI", 9) };
         button.Click += (_, _) => action();
         panel.Controls.Add(button);
+        if (caption.Contains("下载")) remoteDownloadButton = button;
+        else if (!caption.Contains("搜索")) remoteWriteButtons.Add(button);
     }
 
     void StartShareDeviceDiscovery()
@@ -707,7 +742,8 @@ sealed partial class MainForm
     async Task SelectRemoteDeviceAsync(ShareDevice device)
     {
         selectedRemoteDevice = device;
-        remotePath = ""; remoteAndroidParents.Clear();
+        remoteToken = ""; remoteWritable = false;
+        remotePath = ""; remoteAndroidParents.Clear(); remoteBackStack.Clear(); remoteForwardStack.Clear(); remoteItemCache.Clear();
         remoteTitle.Text = (device.IsAndroid ? "Android · " : "Windows · ") + device.Name + "  (" + device.Address + ")";
         remoteDisconnectButton.Enabled = false; remoteBackButton.Enabled = false;
         remoteFiles.Items.Clear();
@@ -980,7 +1016,7 @@ sealed partial class MainForm
     void SetRemoteClipboard(string operation)
     {
         if (!IsRemoteWritable || remoteFiles.SelectedItems.Count == 0 || remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item) return;
-        clipboardItem = item; clipboardOperation = operation;
+        clipboardItem = item; clipboardOperation = operation; clipboardParent = remotePath;
         SetRemoteStatus((operation == "move" ? "已剪切：" : "已复制：") + item.Name);
     }
 
@@ -990,7 +1026,7 @@ sealed partial class MainForm
         var body = new Dictionary<string, object?> { ["op"] = clipboardOperation };
         if (selectedRemoteDevice!.IsAndroid)
         {
-            body["doc"] = clipboardItem.Path; body["sourceParent"] = clipboardOperation == "move" ? remoteAndroidParents.Count > 0 ? remoteAndroidParents.Peek() : "" : remotePath;
+            body["doc"] = clipboardItem.Path; body["sourceParent"] = clipboardParent;
             body["destination"] = remotePath;
         }
         else { body["path"] = clipboardItem.Path; body["destination"] = remotePath; }
@@ -1148,6 +1184,14 @@ sealed partial class MainForm
         else remoteTransferStatus.Text = message;
     }
 
+    static string FormatCompactSize(long size)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double value = Math.Max(0, size); int index = 0;
+        while (value >= 1024 && index < units.Length - 1) { value /= 1024; index++; }
+        return index == 0 ? $"{size}B" : $"{value:0.0}{units[index]}";
+    }
+
     static string FormatSize(long size)
     {
         string[] units = { "B", "KB", "MB", "GB", "TB" };
@@ -1169,5 +1213,5 @@ sealed partial class MainForm
         public override string ToString() => $"{(Device.IsAndroid ? "📱 Android" : "🖥 Windows")} · {Device.Name}\n{Device.Address} · {(Paired ? "已配对" : "需配对")}";
     }
 
-    sealed record RemoteShareItem(string Name, string Path, bool IsDirectory, long Size);
+    sealed record RemoteShareItem(string Name, string Path, bool IsDirectory, long Size, long LastModified = 0);
 }
