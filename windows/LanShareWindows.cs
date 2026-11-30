@@ -417,7 +417,8 @@ sealed class AndroidRemoteBrowserForm : Form
                 }
             }
             transferProgress.Value = 1000;
-            status.Text = $"下载完成：{FormatSize(transferred)} · {save.FileName}";
+            long averageSpeed = transferred * 1000L / Math.Max(1L, clock.ElapsedMilliseconds);
+            status.Text = $"下载完成：{FormatSize(transferred)} · 平均 {FormatSize(averageSpeed)}/s · {save.FileName}";
         }
         catch (Exception e) { transferProgress.Value = 0; status.Text = "下载失败：" + e.Message; }
     }
