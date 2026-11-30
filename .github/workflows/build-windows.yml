@@ -1,4 +1,4 @@
-name: Windows EXE - PC Monitor and LAN Share
+name: Windows EXE - PC Monitor V2.2.0
 
 on:
   workflow_dispatch:
@@ -24,12 +24,20 @@ jobs:
           dotnet-version: |
             6.0.x
             10.0.x
-      - name: Build modern Windows 10/11 edition
+      - name: Verify edition versions and separate projects
+        shell: pwsh
+        run: |
+          if (!(Select-String -Path windows/PCMonitor.csproj -Pattern '<Version>1.2.0</Version>')) { throw 'Windows 10/11 version mismatch' }
+          if (!(Select-String -Path windows/PCMonitor.Win7.csproj -Pattern '<Version>1.1.0</Version>')) { throw 'Windows 7 version mismatch' }
+          if (!(Select-String -Path windows/LanShareWindows.cs -Pattern 'ApplyShareOperationAsync')) { throw 'Windows write operations missing' }
+          if (!(Select-String -Path windows/LanShareWindows.cs -Pattern 'AbortRemoteDownload')) { throw 'Download cancellation missing' }
+          if (!(Select-String -Path windows/LanShareWindows.cs -Pattern 'ProgressStreamContent')) { throw 'Upload progress stream missing' }
+      - name: Build Windows 10/11 edition
         shell: pwsh
         run: |
           dotnet publish windows/PCMonitor.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/windows-modern
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build Windows 7 SP1 compatibility edition
+      - name: Build Windows 7 SP1 edition
         shell: pwsh
         run: |
           dotnet publish windows/PCMonitor.Win7.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/windows7
@@ -37,14 +45,14 @@ jobs:
       - name: Verify EXE outputs
         shell: pwsh
         run: |
-          if (!(Test-Path dist/windows-modern/PCMonitor.exe)) { throw 'Modern Windows EXE missing' }
+          if (!(Test-Path dist/windows-modern/PCMonitor.exe)) { throw 'Windows 10/11 EXE missing' }
           if (!(Test-Path dist/windows7/PCMonitor-Windows7.exe)) { throw 'Windows 7 EXE missing' }
-          Copy-Item dist/windows-modern/PCMonitor.exe dist/windows-modern/PCMonitor-Windows10-11-V1.1.3.exe
-          Copy-Item dist/windows7/PCMonitor-Windows7.exe dist/windows7/PCMonitor-Windows7-SP1-V1.0.2.exe
+          Copy-Item dist/windows-modern/PCMonitor.exe dist/windows-modern/PCMonitor-Windows10-11-V1.2.0.exe
+          Copy-Item dist/windows7/PCMonitor-Windows7.exe dist/windows7/PCMonitor-Windows7-SP1-V1.1.0.exe
           Get-ChildItem dist -Recurse -File | Select-Object FullName,Length
       - uses: actions/upload-artifact@v4
         with:
-          name: PCMonitor-Windows-LANShare-Builds
+          name: PCMonitor-Windows-V1.2.0-Builds
           path: |
             dist/windows-modern/**
             dist/windows7/**
