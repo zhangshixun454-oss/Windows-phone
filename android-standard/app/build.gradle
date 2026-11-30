@@ -6,8 +6,8 @@ android {
         applicationId 'com.pcmonitor.app'
         minSdk 30
         targetSdk 36
-        versionCode 15
-        versionName '2.1.7'
+        versionCode 16
+        versionName '2.2.0'
     }
     flavorDimensions 'display'
     productFlavors {
