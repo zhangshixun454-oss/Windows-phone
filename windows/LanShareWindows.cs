@@ -41,7 +41,6 @@ sealed partial class MainForm
     bool remoteWritable;
     readonly Stack<string> remoteBackStack = new();
     readonly Stack<string> remoteForwardStack = new();
-    readonly Stack<string> remoteAndroidParents = new();
     bool refreshingDevices, updatingDeviceList;
     ShareDevice? selectedRemoteDevice;
     RemoteShareItem? clipboardItem;
@@ -743,7 +742,7 @@ sealed partial class MainForm
     {
         selectedRemoteDevice = device;
         remoteToken = ""; remoteWritable = false;
-        remotePath = ""; remoteAndroidParents.Clear(); remoteBackStack.Clear(); remoteForwardStack.Clear(); remoteItemCache.Clear();
+        remotePath = ""; remoteBackStack.Clear(); remoteForwardStack.Clear(); remoteItemCache.Clear();
         remoteTitle.Text = (device.IsAndroid ? "Android · " : "Windows · ") + device.Name + "  (" + device.Address + ")";
         remoteDisconnectButton.Enabled = false; remoteBackButton.Enabled = false;
         remoteFiles.Items.Clear();
@@ -892,12 +891,8 @@ sealed partial class MainForm
         if (string.IsNullOrEmpty(remotePath)) return;
         remoteBackStack.Push(remotePath);
         remoteForwardStack.Clear();
-        if (remoteAndroidParents.Count > 0) remotePath = remoteAndroidParents.Pop();
-        else
-        {
-            int slash = remotePath.LastIndexOf('/');
-            remotePath = slash < 0 ? "" : remotePath[..slash];
-        }
+        if (remoteBackStack.Count > 0) remotePath = remoteBackStack.Pop();
+        else remotePath = "";
         await LoadRemoteDirectoryAsync();
     }
 
@@ -907,7 +902,6 @@ sealed partial class MainForm
             remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item || !item.IsDirectory) return;
         remoteBackStack.Push(remotePath);
         remoteForwardStack.Clear();
-        if (selectedRemoteDevice.IsAndroid) remoteAndroidParents.Push(remotePath);
         remotePath = item.Path;
         try { await LoadRemoteDirectoryAsync(); }
         catch (Exception e) { SetRemoteStatus("打开目录失败：" + e.Message); }
@@ -1140,31 +1134,10 @@ sealed partial class MainForm
         }
         catch { }
         savedRemoteTokens.Remove(device.Key); SaveSavedRemoteTokens();
-        selectedRemoteDevice = null; remoteToken = ""; remotePath = ""; remoteAndroidParents.Clear(); remoteBackStack.Clear(); remoteForwardStack.Clear();
+        selectedRemoteDevice = null; remoteToken = ""; remotePath = ""; remoteBackStack.Clear(); remoteForwardStack.Clear();
         remoteFiles.Items.Clear(); remoteItemCache.Clear(); remoteTitle.Text = "已断开连接";
         remoteBackButton.Enabled = false; remoteForwardButton.Enabled = false; remoteUpButton.Enabled = false; remoteDisconnectButton.Enabled = false;
         remoteWritable = false; UpdateRemoteCommandState();
-        SetRemoteStatus("已主动断开连接；下次连接需要重新输入访问码。");
-        await RefreshShareDevicesAsync();
-    }
-
-    async Task DisconnectRemoteAsync()
-    {
-        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
-        var device = selectedRemoteDevice;
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{device.Address}:{device.Port}/share/disconnect");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
-            using var response = await ShareHttp.SendAsync(request);
-            response.EnsureSuccessStatusCode();
-        }
-        catch { }
-        savedRemoteTokens.Remove(device.Key); SaveSavedRemoteTokens();
-        selectedRemoteDevice = null; remoteToken = ""; remotePath = ""; remoteAndroidParents.Clear();
-        remoteFiles.Items.Clear(); remoteTitle.Text = "已断开连接";
-        remoteBackButton.Enabled = false; remoteDisconnectButton.Enabled = false;
-        remoteTransferProgress.Visible = false;
         SetRemoteStatus("已主动断开连接；下次连接需要重新输入访问码。");
         await RefreshShareDevicesAsync();
     }
