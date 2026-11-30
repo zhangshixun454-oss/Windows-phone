@@ -115,6 +115,7 @@ final class LanShareServer implements AutoCloseable {
     }
 
     private void handleClient(Socket socket) {
+        OutputStream responseOut = null;
         try (Socket client = socket) {
             client.setSoTimeout(30_000);
             InetAddress remote = client.getInetAddress();
@@ -124,6 +125,7 @@ final class LanShareServer implements AutoCloseable {
             }
             BufferedInputStream in = new BufferedInputStream(client.getInputStream());
             OutputStream out = client.getOutputStream();
+            responseOut = out;
             String requestLine = readLine(in, 8192);
             if (requestLine == null || requestLine.isEmpty()) return;
             String[] parts = requestLine.split(" ");
@@ -240,8 +242,11 @@ final class LanShareServer implements AutoCloseable {
                 return;
             }
             writeJson(out, 404, error("not_found"));
-        } catch (Exception ignored) { }
-        finally { clients.remove(socket); }
+        } catch (SecurityException e) {
+            try { if (responseOut != null) writeJson(responseOut, 403, error("access_denied")); } catch (Exception ignored) { }
+        } catch (Exception e) {
+            try { if (responseOut != null) writeJson(responseOut, 400, error("request_failed")); } catch (Exception ignored) { }
+        } finally { clients.remove(socket); }
     }
 
     private boolean authorized(String authorization) {
