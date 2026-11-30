@@ -30,6 +30,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Collections;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -57,6 +59,7 @@ final class LanShareServer implements AutoCloseable {
         this.treeUri = treeUri;
         this.accessCode = accessCode;
         this.rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
+        loadTrustedTokens();
     }
 
     void start() throws IOException {
@@ -162,6 +165,7 @@ final class LanShareServer implements AutoCloseable {
                 new SecureRandom().nextBytes(random);
                 String token = toHex(random);
                 tokens.put(token, Boolean.TRUE);
+                persistTrustedTokens();
                 JSONObject body = new JSONObject(); body.put("token", token);
                 writeJson(out, 200, body);
                 return;
@@ -173,6 +177,7 @@ final class LanShareServer implements AutoCloseable {
                     return;
                 }
                 tokens.remove(authorization.substring(7).trim());
+                persistTrustedTokens();
                 JSONObject disconnected = new JSONObject();
                 disconnected.put("disconnected", true);
                 writeJson(out, 200, disconnected);
@@ -247,6 +252,21 @@ final class LanShareServer implements AutoCloseable {
         } catch (Exception e) {
             try { if (responseOut != null) writeJson(responseOut, 400, error("request_failed")); } catch (Exception ignored) { }
         } finally { clients.remove(socket); }
+    }
+
+    private void loadTrustedTokens() {
+        try {
+            java.util.Set<String> saved = context.getSharedPreferences(LanShareService.PREFS, Context.MODE_PRIVATE)
+                    .getStringSet("trusted_share_tokens", Collections.emptySet());
+            if (saved != null) for (String token : saved) if (token != null && token.matches("[0-9a-fA-F]{64}")) tokens.put(token, Boolean.TRUE);
+        } catch (Exception ignored) { }
+    }
+
+    private void persistTrustedTokens() {
+        try {
+            context.getSharedPreferences(LanShareService.PREFS, Context.MODE_PRIVATE).edit()
+                    .putStringSet("trusted_share_tokens", new HashSet<>(tokens.keySet())).commit();
+        } catch (Exception ignored) { }
     }
 
     private boolean authorized(String authorization) {
