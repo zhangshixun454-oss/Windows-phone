@@ -36,8 +36,12 @@ sealed partial class MainForm
     readonly Dictionary<string, string> savedRemoteTokens = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Windows.Forms.Timer deviceRefreshTimer = new() { Interval = 4000 };
     readonly List<RemoteShareItem> remoteItemCache = new();
+    readonly List<Button> remoteWriteButtons = new();
+    Button? remoteDownloadButton;
+    bool remoteWritable;
     readonly Stack<string> remoteBackStack = new();
     readonly Stack<string> remoteForwardStack = new();
+    readonly Stack<string> remoteAndroidParents = new();
     bool refreshingDevices, updatingDeviceList;
     ShareDevice? selectedRemoteDevice;
     RemoteShareItem? clipboardItem;
@@ -765,20 +769,53 @@ sealed partial class MainForm
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync());
     }
 
+    bool IsRemoteWritable => selectedRemoteDevice != null && remoteWritable;
+
+    void UpdateRemoteCommandState()
+    {
+        foreach (var button in remoteWriteButtons) button.Enabled = IsRemoteWritable;
+        bool selectedFile = remoteFiles.SelectedItems.Count > 0 && remoteFiles.SelectedItems[0].Tag is RemoteShareItem item && !item.IsDirectory;
+        if (remoteDownloadButton != null) remoteDownloadButton.Enabled = selectedFile && selectedRemoteDevice != null && !string.IsNullOrEmpty(remoteToken);
+        remoteBackButton.Enabled = remoteBackStack.Count > 0;
+        remoteForwardButton.Enabled = remoteForwardStack.Count > 0;
+        remoteUpButton.Enabled = !string.IsNullOrEmpty(remotePath);
+        remoteDisconnectButton.Enabled = !string.IsNullOrEmpty(remoteToken);
+    }
+
+    void RenderRemoteItems()
+    {
+        string query = remoteSearchBox.Text.Trim();
+        remoteFiles.BeginUpdate();
+        remoteFiles.Items.Clear();
+        foreach (var item in remoteItemCache)
+        {
+            if (query.Length > 0 && !item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            var row = new ListViewItem(item.Name) { Tag = item };
+            row.SubItems.Add(item.LastModified > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(item.LastModified).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—");
+            row.SubItems.Add(item.IsDirectory ? "文件夹" : Path.GetExtension(item.Name).TrimStart('.').ToUpperInvariant() + " 文件");
+            row.SubItems.Add(item.IsDirectory ? "—" : FormatSize(item.Size));
+            remoteFiles.Items.Add(row);
+        }
+        remoteFiles.EndUpdate();
+        UpdateRemoteCommandState();
+    }
+
     async Task LoadRemoteDirectoryAsync()
     {
         if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
-        SetRemoteStatus("正在读取目录…");
+        SetRemoteStatus("");
         remoteFiles.Items.Clear();
         using (var info = await RemoteJsonAsync("/share/info"))
         {
             if (!info.RootElement.TryGetProperty("ready", out var ready) || !ready.GetBoolean())
                 throw new InvalidOperationException("对方尚未选择共享目录或已停止共享。");
+            remoteWritable = info.RootElement.TryGetProperty("writable", out var writable) && writable.ValueKind == JsonValueKind.True;
         }
         string query = selectedRemoteDevice.IsAndroid
             ? (string.IsNullOrEmpty(remotePath) ? "" : "?doc=" + Uri.EscapeDataString(remotePath))
             : "?path=" + Uri.EscapeDataString(remotePath);
         using var json = await RemoteJsonAsync("/share/list" + query);
+        remoteItemCache.Clear();
         foreach (var item in json.RootElement.GetProperty("items").EnumerateArray())
         {
             string name = item.TryGetProperty("name", out var n) ? n.GetString() ?? "未命名" : "未命名";
@@ -788,86 +825,289 @@ sealed partial class MainForm
                 : (item.TryGetProperty("path", out var p) ? p.GetString() ?? "" : "");
             long size = item.TryGetProperty("size", out var z) && z.TryGetInt64(out long value) ? value : 0;
             long modified = item.TryGetProperty("lastModified", out var m) && m.TryGetInt64(out long timestamp) ? timestamp : 0;
-            var row = new ListViewItem(name) { Tag = new RemoteShareItem(name, itemPath, directory, size) };
-            row.SubItems.Add(directory ? "文件夹" : "文件");
-            row.SubItems.Add(directory ? "—" : FormatSize(size));
-            row.SubItems.Add(modified > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(modified).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—");
-            remoteFiles.Items.Add(row);
+            remoteItemCache.Add(new RemoteShareItem(name, itemPath, directory, size, modified));
         }
-        remoteBackButton.Enabled = !string.IsNullOrEmpty(remotePath);
+        remoteBackButton.Enabled = remoteBackStack.Count > 0;
+        remoteForwardButton.Enabled = remoteForwardStack.Count > 0;
+        remoteUpButton.Enabled = !string.IsNullOrEmpty(remotePath);
         remoteDisconnectButton.Enabled = true;
-        SetRemoteStatus($"已连接 · {remoteFiles.Items.Count} 项 · 双击文件夹进入，双击文件下载");
+        RenderRemoteItems();
+        UpdateRemoteCommandState();
     }
 
     async Task NavigateBackAsync()
     {
-        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remotePath)) return;
-        if (selectedRemoteDevice.IsAndroid)
-            remotePath = remoteAndroidParents.Count > 0 ? remoteAndroidParents.Pop() : "";
+        if (remoteBackStack.Count == 0) return;
+        remoteForwardStack.Push(remotePath);
+        remotePath = remoteBackStack.Pop();
+        await LoadRemoteDirectoryAsync();
+    }
+
+    async Task NavigateForwardAsync()
+    {
+        if (remoteForwardStack.Count == 0) return;
+        remoteBackStack.Push(remotePath);
+        remotePath = remoteForwardStack.Pop();
+        await LoadRemoteDirectoryAsync();
+    }
+
+    async Task NavigateUpAsync()
+    {
+        if (string.IsNullOrEmpty(remotePath)) return;
+        remoteBackStack.Push(remotePath);
+        remoteForwardStack.Clear();
+        if (remoteAndroidParents.Count > 0) remotePath = remoteAndroidParents.Pop();
         else
         {
             int slash = remotePath.LastIndexOf('/');
             remotePath = slash < 0 ? "" : remotePath[..slash];
         }
-        try { await LoadRemoteDirectoryAsync(); }
-        catch (Exception e) { SetRemoteStatus("返回目录失败：" + e.Message); }
+        await LoadRemoteDirectoryAsync();
     }
 
     async Task OpenSelectedRemoteItemAsync()
     {
         if (selectedRemoteDevice == null || remoteFiles.SelectedItems.Count == 0 ||
-            remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item) return;
-        if (item.IsDirectory)
+            remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item || !item.IsDirectory) return;
+        remoteBackStack.Push(remotePath);
+        remoteForwardStack.Clear();
+        if (selectedRemoteDevice.IsAndroid) remoteAndroidParents.Push(remotePath);
+        remotePath = item.Path;
+        try { await LoadRemoteDirectoryAsync(); }
+        catch (Exception e) { SetRemoteStatus("打开目录失败：" + e.Message); }
+    }
+
+    async Task DownloadSelectedRemoteFileAsync()
+    {
+        if (selectedRemoteDevice == null || remoteFiles.SelectedItems.Count == 0 ||
+            remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item || item.IsDirectory)
+        { SetRemoteStatus("请先单击选中一个文件，再点击下载。"); return; }
+        if (string.IsNullOrWhiteSpace(downloadRoot) || !Directory.Exists(downloadRoot))
         {
-            if (selectedRemoteDevice.IsAndroid) remoteAndroidParents.Push(remotePath);
-            remotePath = item.Path;
-            try { await LoadRemoteDirectoryAsync(); }
-            catch (Exception e) { SetRemoteStatus("打开目录失败：" + e.Message); }
-            return;
+            ChooseDownloadFolder();
+            if (string.IsNullOrWhiteSpace(downloadRoot) || !Directory.Exists(downloadRoot)) return;
         }
-        using var save = new SaveFileDialog { FileName = item.Name, Title = "保存共享文件" };
-        if (save.ShowDialog(this) != DialogResult.OK) return;
-        await DownloadRemoteFileAsync(item, save.FileName);
+        string destination = UniqueLocalDownloadPath(downloadRoot, item.Name);
+        await DownloadRemoteFileAsync(item, destination);
+    }
+
+    string UniqueLocalDownloadPath(string folder, string name)
+    {
+        string candidate = Path.Combine(folder, name);
+        if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+        string baseName = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
+        for (int i = 1; i < 10000; i++)
+        {
+            candidate = Path.Combine(folder, $"{baseName} ({i}){ext}");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+        }
+        throw new IOException("下载目录中同名文件过多。");
     }
 
     async Task DownloadRemoteFileAsync(RemoteShareItem item, string destination)
     {
         if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
-        remoteTransferProgress.Visible = true; remoteTransferProgress.Value = 0;
-        SetRemoteStatus("正在下载：" + item.Name);
+        string temporary = destination + ".pcmonitor-part";
+        using var cts = new CancellationTokenSource();
+        activeDownloadCts = cts;
+        cancelDownloadButton.Visible = true;
+        cancelDownloadButton.Enabled = true;
+        SetRemoteStatus("0B/" + FormatCompactSize(item.Size) + " · 0B/s");
+        long transferred = 0, lastBytes = 0, lastUpdate = 0;
+        var clock = Stopwatch.StartNew();
         try
         {
             string query = (selectedRemoteDevice.IsAndroid ? "?doc=" : "?path=") + Uri.EscapeDataString(item.Path);
             using var request = new HttpRequestMessage(HttpMethod.Get,
                 $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}/share/download{query}");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
-            using var response = await ShareHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await ShareHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             response.EnsureSuccessStatusCode();
             long total = response.Content.Headers.ContentLength ?? item.Size;
-            long transferred = 0, lastBytes = 0, lastUpdate = 0;
-            var clock = Stopwatch.StartNew();
             await using var input = await response.Content.ReadAsStreamAsync();
-            await using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
+            await using var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
             byte[] buffer = new byte[64 * 1024];
             int read;
-            while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+            while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), cts.Token)) > 0)
             {
-                await output.WriteAsync(buffer.AsMemory(0, read));
+                await output.WriteAsync(buffer.AsMemory(0, read), cts.Token);
                 transferred += read;
                 long now = clock.ElapsedMilliseconds;
                 if (now - lastUpdate >= 300)
                 {
                     long speed = (transferred - lastBytes) * 1000 / Math.Max(1, now - lastUpdate);
-                    if (total > 0) remoteTransferProgress.Value = (int)Math.Clamp(transferred * 1000 / total, 0, 1000);
-                    SetRemoteStatus($"下载中 · {FormatSize(transferred)} / {(total > 0 ? FormatSize(total) : "未知")} · {FormatSize(speed)}/s");
+                    SetRemoteStatus($"{FormatCompactSize(transferred)}/{FormatCompactSize(total)} · {FormatCompactSize(speed)}/s");
                     lastBytes = transferred; lastUpdate = now;
                 }
             }
-            remoteTransferProgress.Value = 1000;
-            long average = transferred * 1000 / Math.Max(1, clock.ElapsedMilliseconds);
-            SetRemoteStatus($"下载完成 · {FormatSize(transferred)} · 平均 {FormatSize(average)}/s · {destination}");
+            File.Move(temporary, destination);
+            SetRemoteStatus($"{FormatCompactSize(transferred)}/{FormatCompactSize(total)} · 完成");
         }
-        catch (Exception e) { remoteTransferProgress.Value = 0; SetRemoteStatus("下载失败：" + e.Message); }
+        catch (OperationCanceledException)
+        {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            SetRemoteStatus("下载已中止，未完成文件已删除");
+        }
+        catch (Exception e)
+        {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            SetRemoteStatus("下载失败：" + e.Message);
+        }
+        finally
+        {
+            activeDownloadCts = null;
+            cancelDownloadButton.Visible = false;
+        }
+    }
+
+    void AbortRemoteDownload()
+    {
+        activeDownloadCts?.Cancel();
+        cancelDownloadButton.Enabled = false;
+        cancelDownloadButton.Text = "停止中";
+    }
+
+    async Task CreateRemoteFolderAsync()
+    {
+        if (!IsRemoteWritable) return;
+        string? name = PromptText("新建文件夹", "文件夹名称");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var body = new Dictionary<string, object?> { ["op"] = "mkdir", ["name"] = name };
+        if (selectedRemoteDevice!.IsAndroid) body["parent"] = remotePath; else body["path"] = remotePath;
+        await SendRemoteOperationAsync(body, "已创建文件夹");
+    }
+
+    void SetRemoteClipboard(string operation)
+    {
+        if (!IsRemoteWritable || remoteFiles.SelectedItems.Count == 0 || remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item) return;
+        clipboardItem = item; clipboardOperation = operation;
+        SetRemoteStatus((operation == "move" ? "已剪切：" : "已复制：") + item.Name);
+    }
+
+    async Task PasteRemoteItemAsync()
+    {
+        if (!IsRemoteWritable || clipboardItem == null || string.IsNullOrEmpty(clipboardOperation)) return;
+        var body = new Dictionary<string, object?> { ["op"] = clipboardOperation };
+        if (selectedRemoteDevice!.IsAndroid)
+        {
+            body["doc"] = clipboardItem.Path; body["sourceParent"] = clipboardOperation == "move" ? remoteAndroidParents.Count > 0 ? remoteAndroidParents.Peek() : "" : remotePath;
+            body["destination"] = remotePath;
+        }
+        else { body["path"] = clipboardItem.Path; body["destination"] = remotePath; }
+        await SendRemoteOperationAsync(body, clipboardOperation == "move" ? "已移动" : "已复制");
+        if (clipboardOperation == "move") { clipboardItem = null; clipboardOperation = ""; }
+    }
+
+    async Task RenameRemoteItemAsync()
+    {
+        if (!IsRemoteWritable || remoteFiles.SelectedItems.Count == 0 || remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item) return;
+        string? name = PromptText("重命名", "新名称", item.Name);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var body = new Dictionary<string, object?> { ["op"] = "rename", ["name"] = name };
+        body[selectedRemoteDevice!.IsAndroid ? "doc" : "path"] = item.Path;
+        await SendRemoteOperationAsync(body, "已重命名");
+    }
+
+    async Task DeleteRemoteItemAsync()
+    {
+        if (!IsRemoteWritable || remoteFiles.SelectedItems.Count == 0 || remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item) return;
+        if (MessageBox.Show(this, $"确定删除“{item.Name}”吗？此操作无法撤销。", "删除确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        var body = new Dictionary<string, object?> { ["op"] = "delete" };
+        body[selectedRemoteDevice!.IsAndroid ? "doc" : "path"] = item.Path;
+        await SendRemoteOperationAsync(body, "已删除");
+    }
+
+    async Task SendRemoteOperationAsync(Dictionary<string, object?> body, string success)
+    {
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}/share/ops");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
+            request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            using var response = await ShareHttp.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            SetRemoteStatus(success);
+            await LoadRemoteDirectoryAsync();
+        }
+        catch (Exception e) { SetRemoteStatus("操作失败：" + e.Message); }
+    }
+
+    async Task ChooseAndUploadFilesAsync()
+    {
+        if (!IsRemoteWritable) { SetRemoteStatus("对方共享为只读模式，无法导入。"); return; }
+        using var dialog = new OpenFileDialog { Title = "选择导入到远程共享目录的文件", Multiselect = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        foreach (string file in dialog.FileNames) await UploadLocalFileAsync(file);
+    }
+
+    async Task UploadLocalFileAsync(string file)
+    {
+        if (!IsRemoteWritable || selectedRemoteDevice == null) return;
+        var info = new FileInfo(file);
+        long sent = 0, lastBytes = 0, lastAt = 0;
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            string query = (selectedRemoteDevice.IsAndroid ? "?doc=" : "?path=") + Uri.EscapeDataString(remotePath) + "&name=" + Uri.EscapeDataString(info.Name);
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}/share/upload{query}");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
+            var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+            request.Content = new ProgressStreamContent(stream, info.Length, (current, total) =>
+            {
+                long now = clock.ElapsedMilliseconds;
+                if (now - lastAt >= 300)
+                {
+                    long speed = (current - lastBytes) * 1000 / Math.Max(1, now - lastAt);
+                    SetRemoteStatus($"{FormatCompactSize(current)}/{FormatCompactSize(total)} · {FormatCompactSize(speed)}/s");
+                    lastAt = now; lastBytes = current;
+                }
+            });
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            using var response = await ShareHttp.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            sent = info.Length;
+            SetRemoteStatus($"{FormatCompactSize(sent)}/{FormatCompactSize(info.Length)} · 完成");
+        }
+        catch (Exception e) { SetRemoteStatus("导入失败：" + e.Message); }
+        await LoadRemoteDirectoryAsync();
+    }
+
+    void UpdateRemoteCommandState()
+    {
+        foreach (var button in remoteWriteButtons) button.Enabled = IsRemoteWritable;
+        bool fileSelected = remoteFiles.SelectedItems.Count > 0 && remoteFiles.SelectedItems[0].Tag is RemoteShareItem item && !item.IsDirectory;
+        if (remoteDownloadButton != null) remoteDownloadButton.Enabled = fileSelected && selectedRemoteDevice != null && !string.IsNullOrEmpty(remoteToken);
+    }
+
+    string? PromptText(string title, string hint, string? initial = null)
+    {
+        using var prompt = new Form { Text = title, Width = 360, Height = 150, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var input = new TextBox { Dock = DockStyle.Top, Text = initial ?? "", PlaceholderText = hint };
+        var ok = new Button { Text = "确定", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 32 };
+        prompt.Controls.Add(input); prompt.Controls.Add(ok); prompt.AcceptButton = ok;
+        return prompt.ShowDialog(this) == DialogResult.OK ? input.Text.Trim() : null;
+    }
+
+    async Task DisconnectRemoteAsync()
+    {
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        var device = selectedRemoteDevice;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{device.Address}:{device.Port}/share/disconnect");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
+            using var response = await ShareHttp.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+        }
+        catch { }
+        savedRemoteTokens.Remove(device.Key); SaveSavedRemoteTokens();
+        selectedRemoteDevice = null; remoteToken = ""; remotePath = ""; remoteAndroidParents.Clear(); remoteBackStack.Clear(); remoteForwardStack.Clear();
+        remoteFiles.Items.Clear(); remoteItemCache.Clear(); remoteTitle.Text = "已断开连接";
+        remoteBackButton.Enabled = false; remoteForwardButton.Enabled = false; remoteUpButton.Enabled = false; remoteDisconnectButton.Enabled = false;
+        remoteWritable = false; UpdateRemoteCommandState();
+        SetRemoteStatus("已主动断开连接；下次连接需要重新输入访问码。");
+        await RefreshShareDevicesAsync();
     }
 
     async Task DisconnectRemoteAsync()
