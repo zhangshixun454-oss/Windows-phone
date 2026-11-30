@@ -14,11 +14,6 @@ sealed partial class MainForm
     string shareRoot = "";
     volatile bool shareWritable;
     string downloadRoot = "";
-    CancellationTokenSource? activeDownloadCts;
-    string clipboardOperation = "", clipboardPath = "", clipboardParent = "", clipboardName = "";
-    readonly List<RemoteShareItem> remoteItemCache = new();
-    readonly Stack<string> remoteBackHistory = new();
-    readonly Stack<string> remoteForwardHistory = new();
     static readonly HttpClient ShareHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
     readonly TreeView shareDeviceTree = new() { Dock = DockStyle.Fill, HideSelection = false, BorderStyle = BorderStyle.None, ShowLines = true, ShowPlusMinus = true };
     readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = false };
@@ -1135,13 +1130,6 @@ sealed partial class MainForm
         }
         catch (Exception e) { SetRemoteStatus("导入失败：" + e.Message); }
         await LoadRemoteDirectoryAsync();
-    }
-
-    void UpdateRemoteCommandState()
-    {
-        foreach (var button in remoteWriteButtons) button.Enabled = IsRemoteWritable;
-        bool fileSelected = remoteFiles.SelectedItems.Count > 0 && remoteFiles.SelectedItems[0].Tag is RemoteShareItem item && !item.IsDirectory;
-        if (remoteDownloadButton != null) remoteDownloadButton.Enabled = fileSelected && selectedRemoteDevice != null && !string.IsNullOrEmpty(remoteToken);
     }
 
     string? PromptText(string title, string hint, string? initial = null)
