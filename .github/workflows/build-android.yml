@@ -39,13 +39,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -q "versionCode 12" android-standard/app/build.gradle
-          grep -q "versionName '2.1.4'" android-standard/app/build.gradle
+          grep -q "versionCode 13" android-standard/app/build.gradle
+          grep -q "versionName '2.1.5'" android-standard/app/build.gradle
           grep -q "n.contains(\"cpu封装\")||n.contains(\"cpupackage\")" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
           grep -q 'new LanSharePanel(this,cover)' android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
           grep -q 'PCMONITOR_ANDROID_SHARE_V1' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanShareServer.java
           grep -q 'ACTION_OPEN_DOCUMENT_TREE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -q 'REQUEST_DOWNLOAD' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'PCMONITOR_ANDROID_SHARE_V1' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'private void browseAndroidDevices' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'transferProgress.setProgress(progress)' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -q 'migrateTemperatureBindingsV215' android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
           grep -q "applicationId 'com.pcmonitor.lanshare'" android-lan-share/app/build.gradle
       - name: Build standard and Z Flip5 cover APKs
         run: gradle -p android-standard :app:assembleStandardDebug :app:assembleCoverDebug --stacktrace
@@ -56,9 +60,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/android
-          cp android-standard/app/build/outputs/apk/standard/debug/app-standard-debug.apk dist/android/PCMonitor-Standard-V2.1.4.apk
-          cp android-standard/app/build/outputs/apk/cover/debug/app-cover-debug.apk dist/android/PCMonitor-ZFlip5-Cover-V2.1.4-LANShare.apk
-          cp android-lan-share/app/build/outputs/apk/debug/app-debug.apk dist/android/PCMonitor-LAN-Share-V1.0.0.apk
+          cp android-standard/app/build/outputs/apk/standard/debug/app-standard-debug.apk dist/android/PCMonitor-Standard-V2.1.5.apk
+          cp android-standard/app/build/outputs/apk/cover/debug/app-cover-debug.apk dist/android/PCMonitor-ZFlip5-Cover-V2.1.5-LANShare.apk
+          cp android-lan-share/app/build/outputs/apk/debug/app-debug.apk dist/android/PCMonitor-LAN-Share-V1.0.1.apk
           ls -lh dist/android
       - uses: actions/upload-artifact@v4
         with:
