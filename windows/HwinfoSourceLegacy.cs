@@ -20,7 +20,8 @@ sealed class HwinfoSource : IDisposable
         {
             double value = r.Value;
             if (!double.IsFinite(value)) continue;
-            string unit = (r.Unit ?? "").Trim();
+            string unit = (r.Unit ?? "").Trim().Replace("℃", "°C").Replace("° C", "°C");
+            if (unit.Equals("C", StringComparison.OrdinalIgnoreCase)) unit = "°C";
             string rawType = r.Type.ToString();
             string type = rawType switch
             {
@@ -49,10 +50,11 @@ sealed class HwinfoSource : IDisposable
             }
             string hardware = string.IsNullOrWhiteSpace(r.GroupLabelUser) ? r.GroupLabelOrig : r.GroupLabelUser;
             string label = string.IsNullOrWhiteSpace(r.LabelUser) ? r.LabelOrig : r.LabelUser;
-            if (string.IsNullOrWhiteSpace(label)) continue;
-            hardware ??= "HWiNFO";
+            hardware = string.IsNullOrWhiteSpace(hardware) ? "HWiNFO" : hardware.Trim();
+            label = string.IsNullOrWhiteSpace(label) ? type : label.Trim();
+            if (unit.Length == 0) unit = type switch { "Temperature" => "°C", "Load" => "%", "Fan" => "RPM", "Voltage" => "V", "Power" => "W", "Clock" => "MHz", _ => "" };
             string h = hardware.ToLowerInvariant(), n = label.ToLowerInvariant();
-            string category = h.StartsWith("gpu") ? "gpu" : h.StartsWith("cpu") ? "cpu" : "other";
+            string category = h.StartsWith("gpu") || h.Contains("radeon") || h.Contains("geforce") ? "gpu" : h.StartsWith("cpu") ? "cpu" : (h.Contains("dimm") || h.Contains("ddr") || h.Contains("memory module") || h.StartsWith("ram")) ? "ram" : "other";
             if (category == "cpu" && type == "Load" && n == "total cpu usage") label = "CPU Total";
             if (category == "gpu" && type == "Temperature" && n == "gpu temperature") label = "GPU Core";
             if (category == "gpu" && type == "Load" && n == "gpu core load") label = "GPU Core";
