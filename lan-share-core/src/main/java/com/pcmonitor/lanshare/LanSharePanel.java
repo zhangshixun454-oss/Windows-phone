@@ -462,7 +462,7 @@ public final class LanSharePanel extends LinearLayout {
                 long seconds = Math.max(0, (expires - System.currentTimeMillis()) / 1000);
                 status.setText("● 手机共享已开启 · 剩余 " + (seconds / 60) + " 分 " + (seconds % 60) + " 秒");
             } else status.setText("● 手机共享已开启 · 不限时");
-            codeLabel.setText("手机访问码：" + code + "  · TCP " + LanShareService.TCP_PORT);
+            codeLabel.setText("访问码：" + code + " · " + (writable ? "允许更改" : "只读"));
         } else {
             status.setText("共享服务尚未开启 · 权限：" + (writable ? "允许更改" : "只读（默认）"));
             codeLabel.setText("访问码：—");
@@ -594,11 +594,12 @@ public final class LanSharePanel extends LinearLayout {
         for (RemoteDevice device : discoveredDevices.values()) {
             boolean selected = selectedDevice != null && selectedDevice.key().equals(device.key());
             boolean paired = !savedToken(device).isEmpty();
-            String label = (device.android ? "📱 " : "🖥 ") + device.name + "\\n" + device.ip +
-                    "\\n" + (selected ? "● 当前查看" : paired ? "● 已配对" : "○ 点击配对");
+            String label = (device.android ? "📱 " : "🖥 ") + device.name + "\n" + device.ip +
+                    "\n" + (selected ? "● 当前查看" : paired ? "● 已配对" : "○ 点击配对");
             addRow(deviceList, label, true, () -> selectDevice(device));
             View row = deviceList.getChildAt(deviceList.getChildCount() - 1);
-            if (selected && row != null) row.setBackgroundColor(0xff24405b);
+            if (row instanceof TextView) ((TextView) row).setTextColor(paired ? 0xff1769bd : 0xff202b39);
+            if (selected && row != null) row.setBackgroundColor(0xffd8eaff);
         }
     }
 
@@ -647,7 +648,7 @@ public final class LanSharePanel extends LinearLayout {
                                 selectedDevice = device;
                                 remoteHost = device.ip; remotePort = device.port;
                                 remoteAndroid = device.android; remoteToken = token;
-                                remotePath = ""; remoteParents.clear();
+                                remotePath = ""; remoteParents.clear(); remoteForwardPaths.clear();
                                 disconnectButton.setVisibility(VISIBLE);
                                 renderDevices(); loadRemote();
                             });
@@ -854,7 +855,7 @@ public final class LanSharePanel extends LinearLayout {
         new AlertDialog.Builder(activity).setTitle("新建文件夹").setView(input)
                 .setPositiveButton("创建", (d, w) -> {
                     String name = input.getText().toString().trim();
-                    if (name.isEmpty() || name.contains("/") || name.contains("\\\\")) { Toast.makeText(activity, "文件夹名称无效", Toast.LENGTH_SHORT).show(); return; }
+                    if (name.isEmpty() || name.contains("/") || name.indexOf((char) 92) >= 0) { Toast.makeText(activity, "文件夹名称无效", Toast.LENGTH_SHORT).show(); return; }
                     JSONObject body = new JSONObject();
                     try {
                         body.put("op", "mkdir");
@@ -898,7 +899,7 @@ public final class LanSharePanel extends LinearLayout {
         new AlertDialog.Builder(activity).setTitle("重命名").setView(input)
                 .setPositiveButton("确定", (d, w) -> {
                     String name = input.getText().toString().trim();
-                    if (name.isEmpty() || name.contains("/") || name.contains("\\\\")) return;
+                    if (name.isEmpty() || name.contains("/") || name.indexOf((char) 92) >= 0) return;
                     JSONObject body = new JSONObject();
                     try { body.put("op", "rename"); body.put(remoteAndroid ? "doc" : "path", selectedRemoteItem.path); body.put("name", name); }
                     catch (Exception ignored) { }
@@ -958,6 +959,8 @@ public final class LanSharePanel extends LinearLayout {
         final int port = remotePort;
         final boolean fromAndroid = remoteAndroid;
         cancelDownload.set(false);
+        cancelDownloadButton.setEnabled(true);
+        cancelDownloadButton.setText("中止");
         cancelDownloadButton.setVisibility(VISIBLE);
         transferStatus.setText("0B/" + formatCompactSize(item.size) + " · 0B/s");
         transferIo.execute(() -> {
