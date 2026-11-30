@@ -11,6 +11,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.text.InputFilter;
@@ -20,6 +21,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -38,6 +40,7 @@ import java.net.NetworkInterface;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -58,9 +61,10 @@ public final class LanSharePanel extends LinearLayout {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final SharedPreferences prefs;
-    private final TextView status, folderLabel, storageLabel, codeLabel, remoteTitle;
+    private final TextView status, folderLabel, storageLabel, codeLabel, remoteTitle, transferStatus;
     private final LinearLayout localList, remoteList;
-    private final Button chooseButton, shareButton, browseButton, remoteBackButton;
+    private final Button chooseButton, shareButton, browseButton, browsePhoneButton, remoteBackButton;
+    private final ProgressBar transferProgress;
     private final Runnable refreshRunnable = new Runnable() {
         @Override public void run() {
             if (destroyed) return;
@@ -68,10 +72,13 @@ public final class LanSharePanel extends LinearLayout {
             handler.postDelayed(this, 1000);
         }
     };
-    private boolean destroyed, pendingStart, pendingChoose, pendingBrowse;
+    private boolean destroyed, pendingStart, pendingChoose, pendingBrowse, pendingPhoneBrowse;
     private String treeUriText = "";
     private String remoteHost = "", remoteToken = "", remotePath = "", pendingDownloadPath = "", pendingDownloadName = "";
-    private boolean remoteLoading;
+    private long pendingDownloadSize;
+    private int remotePort = 8765;
+    private boolean remoteAndroid, remoteLoading;
+    private final ArrayDeque<String> remoteParents = new ArrayDeque<>();
 
     public LanSharePanel(Activity activity, boolean compact) {
         super(activity);
@@ -112,11 +119,17 @@ public final class LanSharePanel extends LinearLayout {
         localHeader.setGravity(Gravity.CENTER_VERTICAL);
         TextView localTitle = text("共享目录文件", compact ? 12 : 14, 0xffe0e8f0, true);
         localHeader.addView(localTitle, new LayoutParams(0, -2, 1));
-        browseButton = button("浏览电脑共享");
+        browseButton = button(compact ? "浏览电脑" : "浏览电脑共享");
+        browsePhoneButton = button(compact ? "浏览手机" : "浏览手机共享");
         browseButton.setTextSize(compact ? 10 : 12);
-        localHeader.addView(browseButton, new LayoutParams(-2, dp(compact ? 34 : 40)));
+        browsePhoneButton.setTextSize(compact ? 10 : 12);
+        localHeader.addView(browseButton, new LayoutParams(0, dp(compact ? 34 : 40), 1));
+        LayoutParams phoneBrowseLp = new LayoutParams(0, dp(compact ? 34 : 40), 1);
+        phoneBrowseLp.leftMargin = dp(4);
+        localHeader.addView(browsePhoneButton, phoneBrowseLp);
         addView(localHeader, new LayoutParams(-1, -2));
         browseButton.setOnClickListener(v -> browseWindows());
+        browsePhoneButton.setOnClickListener(v -> browseAndroidDevices());
 
         ScrollView localScroll = new ScrollView(activity);
         localList = new LinearLayout(activity);
@@ -133,11 +146,17 @@ public final class LanSharePanel extends LinearLayout {
         remoteBackButton.setVisibility(GONE);
         remoteBackButton.setOnClickListener(v -> {
             if (remotePath.isEmpty()) return;
-            int slash = remotePath.lastIndexOf('/');
-            remotePath = slash < 0 ? "" : remotePath.substring(0, slash);
+            if (remoteAndroid) remotePath = remoteParents.isEmpty() ? "" : remoteParents.pop();
+            else { int slash = remotePath.lastIndexOf('/'); remotePath = slash < 0 ? "" : remotePath.substring(0, slash); }
             loadRemote();
         });
         addView(remoteBackButton, new LayoutParams(-1, dp(compact ? 32 : 38)));
+        transferStatus = text("传输状态：空闲", compact ? 9 : 11, 0xffa7b9cb, false);
+        addView(transferStatus, new LayoutParams(-1, -2));
+        transferProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        transferProgress.setMax(1000);
+        transferProgress.setProgress(0);
+        addView(transferProgress, new LayoutParams(-1, dp(compact ? 4 : 6)));
         ScrollView remoteScroll = new ScrollView(activity);
         remoteList = new LinearLayout(activity);
         remoteList.setOrientation(VERTICAL);
@@ -211,6 +230,10 @@ public final class LanSharePanel extends LinearLayout {
         if (pendingBrowse) {
             pendingBrowse = false;
             if (nearbyGranted) browseWindows(); else manualHostDialog();
+        }
+        if (pendingPhoneBrowse) {
+            pendingPhoneBrowse = false;
+            if (nearbyGranted) browseAndroidDevices(); else manualAndroidHostDialog();
         }
     }
 
@@ -331,7 +354,8 @@ public final class LanSharePanel extends LinearLayout {
         String storedHost = activity.getSharedPreferences("monitor", Activity.MODE_PRIVATE).getString("host", "");
         String storedToken = activity.getSharedPreferences("monitor", Activity.MODE_PRIVATE).getString("token", "");
         if (!storedHost.isEmpty() && !storedToken.isEmpty()) {
-            remoteHost = storedHost; remoteToken = storedToken; remotePath = ""; loadRemote(); return;
+            remoteHost = storedHost; remoteToken = storedToken; remotePort = 8765; remoteAndroid = false;
+            remotePath = ""; remoteParents.clear(); loadRemote(); return;
         }
         status.setText("正在搜索局域网 Windows 电脑…");
         io.execute(() -> {
@@ -345,6 +369,86 @@ public final class LanSharePanel extends LinearLayout {
                         .setNegativeButton("取消", null).show();
             });
         });
+    }
+
+    private void browseAndroidDevices() {
+        if (Build.VERSION.SDK_INT >= 36 && activity.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES") != PackageManager.PERMISSION_GRANTED) {
+            pendingPhoneBrowse = true;
+            activity.requestPermissions(new String[]{"android.permission.NEARBY_WIFI_DEVICES"}, REQUEST_PERMISSIONS);
+            return;
+        }
+        status.setText("正在搜索已开启共享的 Android 手机…");
+        io.execute(() -> {
+            List<RemoteDevice> found = discoverAndroidDevices();
+            activity.runOnUiThread(() -> {
+                if (destroyed) return;
+                if (found.isEmpty()) { manualAndroidHostDialog(); return; }
+                String[] labels = new String[found.size()];
+                for (int i = 0; i < found.size(); i++) labels[i] = found.get(i).name + "  ·  " + found.get(i).ip;
+                new AlertDialog.Builder(activity).setTitle("选择手机共享设备").setItems(labels, (d, which) -> pairAndroidDialog(found.get(which).ip))
+                        .setNegativeButton("取消", null).show();
+            });
+        });
+    }
+
+    private void manualAndroidHostDialog() {
+        EditText input = new EditText(activity); input.setSingleLine(true); input.setHint("共享手机 IPv4 地址"); input.setInputType(InputType.TYPE_CLASS_TEXT);
+        new AlertDialog.Builder(activity).setTitle("未发现共享手机").setMessage("请确认另一部手机已开启共享、连接同一局域网，并检查路由器是否允许设备互访。也可以手动输入手机 IP。")
+                .setView(input).setPositiveButton("下一步", (d, w) -> pairAndroidDialog(input.getText().toString().trim()))
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void pairAndroidDialog(String ip) {
+        EditText pin = new EditText(activity); pin.setSingleLine(true); pin.setHint("共享手机显示的 6 位访问码"); pin.setInputType(InputType.TYPE_CLASS_NUMBER);
+        pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
+        new AlertDialog.Builder(activity).setTitle("连接 Android 手机共享").setMessage("手机：" + ip + "\\n请输入对方共享页面显示的 6 位访问码。")
+                .setView(pin).setPositiveButton("连接", (d, w) -> {
+                    String code = pin.getText().toString().trim();
+                    if (!code.matches("[0-9]{6}")) { Toast.makeText(activity, "请输入 6 位数字访问码", Toast.LENGTH_SHORT).show(); return; }
+                    status.setText("正在连接手机共享…");
+                    io.execute(() -> {
+                        try {
+                            JSONObject response = requestJson(ip, LanShareService.TCP_PORT, "/share/pair", null, code, true);
+                            String token = response.getString("token");
+                            activity.runOnUiThread(() -> {
+                                remoteHost = ip; remotePort = LanShareService.TCP_PORT; remoteAndroid = true;
+                                remoteToken = token; remotePath = ""; remoteParents.clear(); loadRemote();
+                            });
+                        } catch (Exception e) { activity.runOnUiThread(() -> status.setText("连接手机失败：" + e.getMessage())); }
+                    });
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private List<RemoteDevice> discoverAndroidDevices() {
+        LinkedHashMap<String, RemoteDevice> found = new LinkedHashMap<>();
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setBroadcast(true); socket.setSoTimeout(350);
+            byte[] request = "PCMONITOR_DISCOVER_V1".getBytes(StandardCharsets.UTF_8);
+            ArrayList<InetAddress> targets = new ArrayList<>();
+            targets.add(InetAddress.getByName("255.255.255.255"));
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface ni = interfaces.nextElement();
+                for (java.net.InterfaceAddress address : ni.getInterfaceAddresses())
+                    if (address.getBroadcast() != null) targets.add(address.getBroadcast());
+            }
+            for (InetAddress address : targets)
+                try { socket.send(new DatagramPacket(request, request.length, address, LanShareService.UDP_PORT)); } catch (Exception ignored) { }
+            long until = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < until) {
+                try {
+                    byte[] buffer = new byte[2048];
+                    DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                    socket.receive(packet);
+                    JSONObject json = new JSONObject(new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8));
+                    if (!"PCMONITOR_ANDROID_SHARE_V1".equals(json.optString("service")) || !json.optBoolean("shareReady", false)) continue;
+                    String ip = packet.getAddress().getHostAddress();
+                    found.put(ip, new RemoteDevice(json.optString("name", "Android"), ip));
+                } catch (java.net.SocketTimeoutException ignored) { }
+                catch (Exception ignored) { }
+            }
+        } catch (Exception ignored) { }
+        return new ArrayList<>(found.values());
     }
 
     private void manualHostDialog() {
@@ -365,7 +469,7 @@ public final class LanSharePanel extends LinearLayout {
                         try {
                             JSONObject response = requestJson(ip, 8765, "/pair", null, code, true);
                             String token = response.getString("token");
-                            activity.runOnUiThread(() -> { remoteHost = ip; remoteToken = token; remotePath = ""; loadRemote(); });
+                            activity.runOnUiThread(() -> { remoteHost = ip; remoteToken = token; remotePort = 8765; remoteAndroid = false; remotePath = ""; remoteParents.clear(); loadRemote(); });
                         } catch (Exception e) { activity.runOnUiThread(() -> status.setText("连接失败：" + e.getMessage())); }
                     });
                 }).setNegativeButton("取消", null).show();
@@ -374,16 +478,21 @@ public final class LanSharePanel extends LinearLayout {
     private void loadRemote() {
         if (remoteHost.isEmpty() || remoteToken.isEmpty() || remoteLoading) return;
         remoteLoading = true;
-        remoteTitle.setText("电脑共享文件 · " + remoteHost);
+        final String host = remoteHost, pathAtRequest = remotePath, token = remoteToken;
+        final int port = remotePort;
+        final boolean fromAndroid = remoteAndroid;
+        remoteTitle.setText((fromAndroid ? "手机共享文件 · " : "电脑共享文件 · ") + host);
         remoteBackButton.setVisibility(remotePath.isEmpty() ? GONE : VISIBLE);
         remoteList.removeAllViews(); addEmpty(remoteList, "正在读取目录…");
         io.execute(() -> {
             JSONObject result = null; String error = null;
             try {
-                JSONObject info = requestJson(remoteHost, 8765, "/share/info", remoteToken, null, false);
-                if (!info.optBoolean("ready", false)) throw new Exception("Windows 尚未选择共享目录");
-                String query = "?path=" + URLEncoder.encode(remotePath, "UTF-8");
-                result = requestJson(remoteHost, 8765, "/share/list" + query, remoteToken, null, false);
+                JSONObject info = requestJson(host, port, "/share/info", token, null, false);
+                if (!info.optBoolean("ready", false)) throw new Exception(fromAndroid ? "手机共享已停止" : "Windows 尚未选择共享目录");
+                String query = fromAndroid
+                        ? (pathAtRequest.isEmpty() ? "" : "?doc=" + URLEncoder.encode(pathAtRequest, "UTF-8"))
+                        : "?path=" + URLEncoder.encode(pathAtRequest, "UTF-8");
+                result = requestJson(host, port, "/share/list" + query, token, null, false);
             } catch (Exception e) { error = e.getMessage(); }
             final JSONObject snapshot = result; final String message = error;
             activity.runOnUiThread(() -> {
@@ -397,21 +506,23 @@ public final class LanSharePanel extends LinearLayout {
                     JSONObject item = items.optJSONObject(i); if (item == null) continue;
                     String name = item.optString("name", "未命名文件");
                     boolean directory = item.optBoolean("isDirectory", false);
-                    String path = item.optString("path", "");
+                    String itemPath = fromAndroid ? item.optString("doc", "") : item.optString("path", "");
                     long size = item.optLong("size", 0L);
                     String label = (directory ? "📁  " : "📄  ") + name + (directory ? "" : "  ·  " + android.text.format.Formatter.formatFileSize(activity, size));
                     addRow(remoteList, label, true, () -> {
-                        if (directory) { remotePath = path; loadRemote(); }
-                        else beginDownload(path, name);
+                        if (directory) {
+                            if (remoteAndroid) remoteParents.push(remotePath);
+                            remotePath = itemPath; loadRemote();
+                        } else beginDownload(itemPath, name, size);
                     });
                 }
-                status.setText("已连接 Windows 文件共享：" + remoteHost);
+                status.setText((fromAndroid ? "已连接手机共享：" : "已连接 Windows 文件共享：") + host);
             });
         });
     }
 
-    private void beginDownload(String path, String name) {
-        pendingDownloadPath = path; pendingDownloadName = name;
+    private void beginDownload(String path, String name, long size) {
+        pendingDownloadPath = path; pendingDownloadName = name; pendingDownloadSize = size;
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/octet-stream");
         i.putExtra(Intent.EXTRA_TITLE, name);
@@ -421,27 +532,69 @@ public final class LanSharePanel extends LinearLayout {
 
     private void downloadTo(Uri destination) {
         final String path = pendingDownloadPath, name = pendingDownloadName;
-        pendingDownloadPath = ""; pendingDownloadName = "";
+        final long expectedSize = pendingDownloadSize;
+        final String host = remoteHost, token = remoteToken;
+        final int port = remotePort;
+        final boolean fromAndroid = remoteAndroid;
+        pendingDownloadPath = ""; pendingDownloadName = ""; pendingDownloadSize = 0L;
         if (path.isEmpty()) return;
-        status.setText("正在下载：" + name);
+        activity.runOnUiThread(() -> {
+            status.setText("正在下载：" + name);
+            transferProgress.setIndeterminate(false); transferProgress.setProgress(0);
+            transferStatus.setText("下载准备中：" + name);
+        });
         io.execute(() -> {
             String error = null;
+            long transferred = 0L;
             try {
-                String url = "http://" + remoteHost + ":8765/share/download?path=" + URLEncoder.encode(path, "UTF-8");
+                String query = (fromAndroid ? "?doc=" : "?path=") + URLEncoder.encode(path, "UTF-8");
+                String url = "http://" + host + ":" + port + "/share/download" + query;
                 HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(60_000); c.setRequestProperty("Authorization", "Bearer " + remoteToken);
+                c.setConnectTimeout(8000); c.setReadTimeout(60_000); c.setRequestProperty("Authorization", "Bearer " + token);
                 try {
                     int code = c.getResponseCode(); if (code != 200) throw new IOException("HTTP " + code);
+                    long total = c.getContentLengthLong();
+                    if (total <= 0) total = expectedSize;
+                    final long totalBytes = total;
                     try (InputStream in = c.getInputStream(); OutputStream out = activity.getContentResolver().openOutputStream(destination, "w")) {
                         if (out == null) throw new IOException("无法写入目标文件");
                         byte[] buffer = new byte[64 * 1024]; int n;
-                        while ((n = in.read(buffer)) != -1) if (n > 0) out.write(buffer, 0, n);
+                        long lastUi = SystemClock.elapsedRealtime(), lastBytes = 0L;
+                        while ((n = in.read(buffer)) != -1) {
+                            if (n <= 0) continue;
+                            out.write(buffer, 0, n); transferred += n;
+                            long now = SystemClock.elapsedRealtime();
+                            if (now - lastUi >= 300) {
+                                long speed = (transferred - lastBytes) * 1000L / Math.max(1L, now - lastUi);
+                                long current = transferred;
+                                int progress = totalBytes > 0 ? (int)Math.min(1000L, current * 1000L / totalBytes) : 0;
+                                activity.runOnUiThread(() -> {
+                                    transferProgress.setIndeterminate(totalBytes <= 0);
+                                    if (totalBytes > 0) transferProgress.setProgress(progress);
+                                    transferStatus.setText("下载中 · " + android.text.format.Formatter.formatFileSize(activity, current) +
+                                            (totalBytes > 0 ? " / " + android.text.format.Formatter.formatFileSize(activity, totalBytes) : "") +
+                                            " · " + android.text.format.Formatter.formatFileSize(activity, speed) + "/s");
+                                });
+                                lastUi = now; lastBytes = current;
+                            }
+                        }
                         out.flush();
                     }
                 } finally { c.disconnect(); }
             } catch (Exception e) { error = e.getMessage(); }
             final String message = error;
-            activity.runOnUiThread(() -> status.setText(message == null ? "下载完成：" + name : "下载失败：" + message));
+            final long done = transferred;
+            activity.runOnUiThread(() -> {
+                if (message == null) {
+                    transferProgress.setIndeterminate(false); transferProgress.setProgress(1000);
+                    transferStatus.setText("下载完成 · " + android.text.format.Formatter.formatFileSize(activity, done) + " · " + name);
+                    status.setText("下载完成：" + name);
+                } else {
+                    transferProgress.setIndeterminate(false); transferProgress.setProgress(0);
+                    transferStatus.setText("下载失败 · " + message);
+                    status.setText("下载失败：" + message);
+                }
+            });
         });
     }
 
