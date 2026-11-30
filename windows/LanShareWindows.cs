@@ -12,6 +12,13 @@ sealed partial class MainForm
 {
     readonly object shareRootLock = new();
     string shareRoot = "";
+    volatile bool shareWritable;
+    string downloadRoot = "";
+    CancellationTokenSource? activeDownloadCts;
+    string clipboardOperation = "", clipboardPath = "", clipboardParent = "", clipboardName = "";
+    readonly List<RemoteShareItem> remoteItemCache = new();
+    readonly Stack<string> remoteBackHistory = new();
+    readonly Stack<string> remoteForwardHistory = new();
     static readonly HttpClient ShareHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
     readonly ListBox shareDeviceList = new() { Dock = DockStyle.Fill, IntegralHeight = false, ItemHeight = 42 };
     readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false };
@@ -36,6 +43,7 @@ sealed partial class MainForm
             if (File.Exists(file)) shareRoot = File.ReadAllText(file, Encoding.UTF8).Trim();
         }
         catch { shareRoot = ""; }
+        LoadShareSettings();
         UpdateShareStatus();
     }
 
@@ -46,11 +54,67 @@ sealed partial class MainForm
         return Path.Combine(dir, "lan-share-root.txt");
     }
 
+    static string ShareWritableSettingsPath()
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitor");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "share-writable.txt");
+    }
+
+    static string DownloadFolderSettingsPath()
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCMonitor");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "download-folder.txt");
+    }
+
+    void LoadShareSettings()
+    {
+        try { shareWritable = File.Exists(ShareWritableSettingsPath()) && File.ReadAllText(ShareWritableSettingsPath()).Trim() == "1"; }
+        catch { shareWritable = false; }
+        try { downloadRoot = File.Exists(DownloadFolderSettingsPath()) ? File.ReadAllText(DownloadFolderSettingsPath()).Trim() : ""; }
+        catch { downloadRoot = ""; }
+        if (string.IsNullOrWhiteSpace(downloadRoot) || !Directory.Exists(downloadRoot))
+        {
+            downloadRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            try { Directory.CreateDirectory(downloadRoot); } catch { }
+        }
+    }
+
+    void SetShareWritable(bool value)
+    {
+        shareWritable = value;
+        try { File.WriteAllText(ShareWritableSettingsPath(), value ? "1" : "0", Encoding.UTF8); } catch { }
+        UpdateShareStatus();
+    }
+
+    void ChooseDownloadFolder()
+    {
+        using var dialog = new FolderBrowserDialog { Description = "选择本机下载文件夹", ShowNewFolderButton = true };
+        if (Directory.Exists(downloadRoot)) dialog.SelectedPath = downloadRoot;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        downloadRoot = Path.GetFullPath(dialog.SelectedPath);
+        Directory.CreateDirectory(downloadRoot);
+        File.WriteAllText(DownloadFolderSettingsPath(), downloadRoot, Encoding.UTF8);
+        SetRemoteStatus("默认下载文件夹：" + downloadRoot);
+    }
+
+    void OpenShareSettings()
+    {
+        string mode = shareWritable ? "允许更改" : "只读（默认）";
+        string[] options = { "选择本机共享文件夹", "设置下载文件夹", "共享权限：" + mode, "防火墙设置", "手动连接设备" };
+        var choice = MessageBox.Show(this,
+            "当前共享权限：" + mode + "\\n默认只读。切换为允许更改后，已配对设备可以在共享目录内新建、上传、重命名、复制、移动和删除。\\n\\n是：切换只读/允许更改；否：选择共享文件夹；取消：返回设置。",
+            "PC Monitor 设置", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information);
+        if (choice == DialogResult.Yes) SetShareWritable(!shareWritable);
+        else if (choice == DialogResult.No) ChooseShareFolder();
+    }
+
     void ChooseShareFolder()
     {
         using var dialog = new FolderBrowserDialog
         {
-            Description = "选择允许局域网设备只读浏览和下载的文件夹。此目录以外的文件不会被共享。",
+            Description = "选择允许局域网设备浏览、下载或按共享权限修改的文件夹。此目录以外的文件不会被共享。",
             ShowNewFolderButton = true
         };
         string current = GetShareRoot();
@@ -75,7 +139,7 @@ sealed partial class MainForm
     void UpdateShareStatus()
     {
         string root = GetShareRoot();
-        string label = Directory.Exists(root) ? $"Windows 共享目录：{root}（只读）" : "Windows 共享目录：尚未选择；服务已启动，选择目录后即可访问";
+        string label = Directory.Exists(root) ? $"Windows 共享目录：{root}（{(shareWritable ? "允许更改" : "只读")}）" : "Windows 共享目录：尚未选择；服务已启动，选择目录后即可访问";
         if (!IsDisposed && IsHandleCreated)
         {
             try { BeginInvoke((Action)(() => shareStatus.Text = label)); }
@@ -126,7 +190,8 @@ sealed partial class MainForm
                     name = Environment.MachineName,
                     rootName = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
                     ready = true,
-                    availableBytes = available
+                    availableBytes = available,
+                    writable = shareWritable
                 });
                 return;
             }
@@ -179,6 +244,42 @@ sealed partial class MainForm
                 return;
             }
 
+            if (path == "/share/ops" && context.Request.HttpMethod == "POST")
+            {
+                if (!shareWritable) { await ShareReply(context, 403, new { error = "read_only" }); return; }
+                using var body = await JsonDocument.ParseAsync(context.Request.InputStream);
+                await ApplyShareOperationAsync(root, body.RootElement, context);
+                return;
+            }
+
+            if (path == "/share/upload" && context.Request.HttpMethod == "POST")
+            {
+                if (!shareWritable) { await ShareReply(context, 403, new { error = "read_only" }); return; }
+                string parentRelative = GetQueryValue(context.Request.Url?.Query, "path") ?? "";
+                string name = GetQueryValue(context.Request.Url?.Query, "name") ?? "";
+                if (!IsSafeLeafName(name) || context.Request.ContentLength64 < 0)
+                { await ShareReply(context, 400, new { error = "invalid_upload" }); return; }
+                string parent = ResolveSharePath(root, parentRelative);
+                if (!Directory.Exists(parent)) { await ShareReply(context, 404, new { error = "destination_not_found" }); return; }
+                string destination = ResolveSharePath(root, Path.Combine(parentRelative, name).Replace(Path.DirectorySeparatorChar, '/'));
+                if (File.Exists(destination) || Directory.Exists(destination))
+                { await ShareReply(context, 409, new { error = "already_exists" }); return; }
+                string temporary = destination + ".pcmonitor-upload-" + Guid.NewGuid().ToString("N") + ".part";
+                try
+                {
+                    await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true))
+                        await context.Request.InputStream.CopyToAsync(output, 64 * 1024);
+                    File.Move(temporary, destination);
+                    await ShareReply(context, 201, new { ok = true, name, size = new FileInfo(destination).Length });
+                }
+                catch
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+                    throw;
+                }
+                return;
+            }
+
             await ShareReply(context, 404, new { error = "not_found" });
         }
         catch (UnauthorizedAccessException)
@@ -219,6 +320,87 @@ sealed partial class MainForm
     {
         try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
         catch { return false; }
+    }
+
+    static bool IsSafeLeafName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.Length > 240) return false;
+        return name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.Contains('/') && !name.Contains('\\\\');
+    }
+
+    async Task ApplyShareOperationAsync(string root, JsonElement body, HttpListenerContext context)
+    {
+        string op = body.TryGetProperty("op", out var opValue) ? opValue.GetString() ?? "" : "";
+        string relative = body.TryGetProperty("path", out var pathValue) ? pathValue.GetString() ?? "" : "";
+        string destinationRelative = body.TryGetProperty("destination", out var destinationValue) ? destinationValue.GetString() ?? "" : "";
+        string name = body.TryGetProperty("name", out var nameValue) ? nameValue.GetString() ?? "" : "";
+        string source = ResolveSharePath(root, relative);
+        if (!File.Exists(source) && !Directory.Exists(source) && op != "mkdir")
+        { await ShareReply(context, 404, new { error = "source_not_found" }); return; }
+        if (op == "mkdir")
+        {
+            if (!IsSafeLeafName(name)) { await ShareReply(context, 400, new { error = "invalid_name" }); return; }
+            string parent = ResolveSharePath(root, relative);
+            if (!Directory.Exists(parent)) { await ShareReply(context, 404, new { error = "destination_not_found" }); return; }
+            Directory.CreateDirectory(ResolveSharePath(root, Path.Combine(relative, name).Replace(Path.DirectorySeparatorChar, '/')));
+        }
+        else if (op == "delete")
+        {
+            if (string.Equals(source, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase)) throw new UnauthorizedAccessException("cannot_delete_shared_root");
+            DeleteShareEntry(source);
+        }
+        else if (op == "rename")
+        {
+            if (!IsSafeLeafName(name) || string.Equals(source, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
+            { await ShareReply(context, 400, new { error = "invalid_name" }); return; }
+            string target = ResolveSharePath(root, Path.Combine(Path.GetDirectoryName(relative.Replace('/', Path.DirectorySeparatorChar)) ?? "", name).Replace(Path.DirectorySeparatorChar, '/'));
+            if (File.Exists(target) || Directory.Exists(target)) { await ShareReply(context, 409, new { error = "already_exists" }); return; }
+            if (Directory.Exists(source)) Directory.Move(source, target); else File.Move(source, target);
+        }
+        else if (op is "copy" or "move")
+        {
+            string destinationParent = ResolveSharePath(root, destinationRelative);
+            if (!Directory.Exists(destinationParent)) { await ShareReply(context, 404, new { error = "destination_not_found" }); return; }
+            if (string.Equals(source, destinationParent, StringComparison.OrdinalIgnoreCase) ||
+                destinationParent.StartsWith(source.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("invalid_destination");
+            string target = ResolveSharePath(root, Path.Combine(destinationRelative, Path.GetFileName(source)).Replace(Path.DirectorySeparatorChar, '/'));
+            if (File.Exists(target) || Directory.Exists(target)) { await ShareReply(context, 409, new { error = "already_exists" }); return; }
+            if (op == "move")
+            {
+                if (Directory.Exists(source)) Directory.Move(source, target); else File.Move(source, target);
+            }
+            else CopyShareEntry(source, target);
+        }
+        else { await ShareReply(context, 400, new { error = "unsupported_operation" }); return; }
+        await ShareReply(context, 200, new { ok = true });
+    }
+
+    static void DeleteShareEntry(string path)
+    {
+        if (IsReparsePoint(path)) throw new UnauthorizedAccessException("reparse_point_denied");
+        if (Directory.Exists(path))
+        {
+            foreach (string child in Directory.EnumerateFileSystemEntries(path)) DeleteShareEntry(child);
+            Directory.Delete(path, false);
+        }
+        else if (File.Exists(path)) File.Delete(path);
+    }
+
+    static void CopyShareEntry(string source, string destination)
+    {
+        if (IsReparsePoint(source)) throw new UnauthorizedAccessException("reparse_point_denied");
+        if (Directory.Exists(source))
+        {
+            Directory.CreateDirectory(destination);
+            foreach (string child in Directory.EnumerateFileSystemEntries(source))
+                CopyShareEntry(child, Path.Combine(destination, Path.GetFileName(child)));
+        }
+        else
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(source, destination, false);
+        }
     }
 
     static bool IsLocalClient(IPAddress? address)
