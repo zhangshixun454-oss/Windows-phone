@@ -617,18 +617,28 @@ sealed partial class MainForm
             if (IsDisposed) return;
             string? selectedKey = selectedRemoteDevice?.Key;
             updatingDeviceList = true;
-            shareDeviceList.BeginUpdate();
-            shareDeviceList.Items.Clear();
+            shareDeviceTree.BeginUpdate();
+            shareDeviceTree.Nodes.Clear();
+            TreeNode? selectedNode = null;
             foreach (var device in devices)
             {
                 bool paired = savedRemoteTokens.ContainsKey(device.Key);
-                shareDeviceList.Items.Add(new ShareDeviceEntry(device, paired));
+                string icon = device.IsAndroid ? "▯" : "▣";
+                var node = new TreeNode(icon + " " + device.Name + (paired ? "  ✓" : "  · 未配对"))
+                {
+                    Tag = device,
+                    ForeColor = paired ? Color.FromArgb(0, 96, 190) : Color.FromArgb(28, 34, 42)
+                };
+                if (paired)
+                {
+                    var folder = new TreeNode("📁 共享文件夹") { Tag = device, ForeColor = Color.FromArgb(35, 75, 120) };
+                    node.Nodes.Add(folder);
+                }
+                shareDeviceTree.Nodes.Add(node);
+                if (selectedKey == device.Key) selectedNode = paired && node.Nodes.Count > 0 ? node.Nodes[0] : node;
             }
-            if (selectedKey != null)
-                for (int i = 0; i < shareDeviceList.Items.Count; i++)
-                    if (shareDeviceList.Items[i] is ShareDeviceEntry item && item.Device.Key == selectedKey)
-                    { shareDeviceList.SelectedIndex = i; break; }
-            shareDeviceList.EndUpdate();
+            if (selectedNode != null) shareDeviceTree.SelectedNode = selectedNode;
+            shareDeviceTree.EndUpdate();
             updatingDeviceList = false;
             if (devices.Count == 0 && selectedRemoteDevice == null)
                 SetRemoteStatus("未发现正在开启共享的设备。请确认设备已开启共享并连接同一局域网。");
