@@ -16,6 +16,8 @@ import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.Editable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -50,6 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Shared UI for the integrated cover-screen page and the standalone LAN Share app. */
 public final class LanSharePanel extends LinearLayout {
@@ -62,11 +65,29 @@ public final class LanSharePanel extends LinearLayout {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService discoveryIo = Executors.newSingleThreadExecutor();
     private final SharedPreferences prefs;
+    public static final int REQUEST_DOWNLOAD_TREE = 8204;
+    public static final int REQUEST_IMPORT_FILE = 8205;
     private final TextView status, folderLabel, storageLabel, codeLabel, remoteTitle, transferStatus;
-    private final LinearLayout deviceList, remoteList;
-    private final Button chooseButton, shareButton, refreshDevicesButton, manualConnectButton, remoteBackButton, disconnectButton;
+    private final LinearLayout deviceList, remoteList, toolbar;
+    private final Button settingsButton, navBackButton, navForwardButton, navUpButton, refreshDevicesButton,
+            disconnectButton, cancelDownloadButton;
+    private final EditText searchBox;
     private final ProgressBar transferProgress;
+    private final ArrayList<Button> writeButtons = new ArrayList<>();
     private final LinkedHashMap<String, RemoteDevice> discoveredDevices = new LinkedHashMap<>();
+    private final ArrayList<RemoteItem> remoteItems = new ArrayList<>();
+    private final LinkedHashMap<String, View> remoteRows = new LinkedHashMap<>();
+    private final ExecutorService transferIo = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean cancelDownload = new AtomicBoolean(false);
+    private volatile HttpURLConnection activeDownloadConnection;
+    private Uri activePartialDownloadUri;
+    private String downloadTreeUriText = "", pendingImportName = "";
+    private long pendingImportSize;
+    private RemoteItem selectedRemoteItem;
+    private boolean remoteWritable;
+    private String lastTappedItem = "";
+    private long lastTappedAt;
+    private String clipboardOperation = "", clipboardPath = "", clipboardParent = "", clipboardName = "";
     private RemoteDevice selectedDevice;
     private long lastDiscoveryAt;
     private boolean discoveryRunning;
@@ -93,54 +114,106 @@ public final class LanSharePanel extends LinearLayout {
         this.compact = compact;
         this.prefs = activity.getSharedPreferences(LanShareService.PREFS, Activity.MODE_PRIVATE);
         setOrientation(VERTICAL);
-        setPadding(dp(compact ? 8 : 14), dp(compact ? 4 : 10), dp(compact ? 8 : 14), dp(compact ? 4 : 10));
-        setBackgroundColor(0xff10151d);
+        setPadding(dp(compact ? 5 : 12), dp(compact ? 3 : 8), dp(compact ? 5 : 12), dp(compact ? 3 : 8));
+        setBackgroundColor(0xfff4f7fb);
 
-        TextView heading = text("局域网文件共享", compact ? 17 : 21, 0xffe8f0f8, true);
-        addView(heading, new LayoutParams(-1, -2));
-        status = text("共享服务尚未开启", compact ? 10 : 12, 0xffa7b9cb, false);
-        status.setPadding(0, dp(2), 0, dp(3));
+        LinearLayout titleRow = new LinearLayout(activity);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = text("文件共享", compact ? 16 : 21, 0xff172334, true);
+        titleRow.addView(heading, new LayoutParams(0, -2, 1));
+        settingsButton = button("⚙");
+        settingsButton.setTextSize(compact ? 19 : 22);
+        settingsButton.setContentDescription("设置");
+        titleRow.addView(settingsButton, new LayoutParams(dp(compact ? 38 : 44), dp(compact ? 34 : 40)));
+        addView(titleRow, new LayoutParams(-1, -2));
+        settingsButton.setOnClickListener(v -> openSettings());
+
+        status = text("共享服务尚未开启", compact ? 9 : 12, 0xff65758a, false);
         addView(status, new LayoutParams(-1, -2));
-
-        folderLabel = text("本机共享目录：尚未选择", compact ? 10 : 13, 0xffd1deea, false);
+        folderLabel = text("共享目录：尚未选择", compact ? 9 : 12, 0xff34445a, false);
         folderLabel.setMaxLines(1);
         folderLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         addView(folderLabel, new LayoutParams(-1, -2));
+
         LinearLayout localInfo = new LinearLayout(activity);
         localInfo.setOrientation(HORIZONTAL);
-        storageLabel = text("剩余存储：读取中…", compact ? 9 : 11, 0xff55dec1, true);
+        storageLabel = text("剩余存储：读取中…", compact ? 8 : 11, 0xff087e75, true);
         localInfo.addView(storageLabel, new LayoutParams(0, -2, 1));
-        codeLabel = text("访问码：—", compact ? 9 : 11, 0xffffc36c, true);
+        codeLabel = text("访问码：—", compact ? 8 : 11, 0xff9a6410, true);
         localInfo.addView(codeLabel, new LayoutParams(0, -2, 1));
         addView(localInfo, new LayoutParams(-1, -2));
 
-        LinearLayout actions = new LinearLayout(activity);
-        actions.setOrientation(HORIZONTAL);
-        chooseButton = button("选择共享目录");
-        shareButton = button("开启共享");
-        actions.addView(chooseButton, new LayoutParams(0, dp(compact ? 34 : 40), 1));
-        LayoutParams actionGap = new LayoutParams(dp(5), 1);
-        actions.addView(new View(activity), actionGap);
-        actions.addView(shareButton, new LayoutParams(0, dp(compact ? 34 : 40), 1));
-        addView(actions, new LayoutParams(-1, -2));
-        chooseButton.setOnClickListener(v -> chooseFolder());
-        shareButton.setOnClickListener(v -> onShareButton());
+        LinearLayout nav = new LinearLayout(activity);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        nav.setBackgroundColor(0xffe8eef6);
+        navBackButton = iconButton("‹", "返回", () -> navigateHistory(-1));
+        navForwardButton = iconButton("›", "前进", () -> navigateHistory(1));
+        navUpButton = iconButton("↑", "上一级", this::navigateUp);
+        refreshDevicesButton = iconButton("↻", "刷新", () -> {
+            lastDiscoveryAt = 0;
+            refreshDevices();
+            loadRemote();
+        });
+        nav.addView(navBackButton, new LayoutParams(dp(34), dp(34)));
+        nav.addView(navForwardButton, new LayoutParams(dp(34), dp(34)));
+        nav.addView(navUpButton, new LayoutParams(dp(34), dp(34)));
+        nav.addView(refreshDevicesButton, new LayoutParams(dp(34), dp(34)));
+        searchBox = new EditText(activity);
+        searchBox.setSingleLine(true);
+        searchBox.setTextSize(compact ? 9 : 12);
+        searchBox.setHint("搜索当前目录");
+        searchBox.setPadding(dp(5), 0, dp(5), 0);
+        searchBox.setBackgroundColor(Color.WHITE);
+        LayoutParams searchLp = new LayoutParams(0, dp(compact ? 32 : 36), 1);
+        searchLp.leftMargin = dp(3);
+        nav.addView(searchBox, searchLp);
+        addView(nav, new LayoutParams(-1, -2));
+        navBackButton.setEnabled(false);
+        navForwardButton.setEnabled(false);
+        navUpButton.setEnabled(false);
+        searchBox.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int count, int after) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { renderRemoteItems(); }
+            public void afterTextChanged(Editable e) { }
+        });
 
-        LinearLayout browserHeader = new LinearLayout(activity);
-        browserHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView devicesHeading = text("局域网设备", compact ? 11 : 14, 0xffe0e8f0, true);
-        browserHeader.addView(devicesHeading, new LayoutParams(0, -2, 1));
-        refreshDevicesButton = button("刷新");
-        manualConnectButton = button("手动连接");
-        refreshDevicesButton.setTextSize(compact ? 9 : 11);
-        manualConnectButton.setTextSize(compact ? 9 : 11);
-        browserHeader.addView(refreshDevicesButton, new LayoutParams(-2, dp(compact ? 30 : 34)));
-        LayoutParams manualLp = new LayoutParams(-2, dp(compact ? 30 : 34));
-        manualLp.leftMargin = dp(4);
-        browserHeader.addView(manualConnectButton, manualLp);
-        addView(browserHeader, new LayoutParams(-1, -2));
-        refreshDevicesButton.setOnClickListener(v -> { lastDiscoveryAt = 0; refreshDevices(); });
-        manualConnectButton.setOnClickListener(v -> manualConnectDialog());
+        LinearLayout transferRow = new LinearLayout(activity);
+        transferRow.setGravity(Gravity.CENTER_VERTICAL);
+        transferStatus = text("", compact ? 8 : 10, 0xff34445a, true);
+        transferRow.addView(transferStatus, new LayoutParams(0, -2, 1));
+        cancelDownloadButton = button("中止");
+        cancelDownloadButton.setTextSize(compact ? 9 : 11);
+        cancelDownloadButton.setVisibility(GONE);
+        cancelDownloadButton.setOnClickListener(v -> abortDownload());
+        transferRow.addView(cancelDownloadButton, new LayoutParams(-2, dp(compact ? 28 : 32)));
+        addView(transferRow, new LayoutParams(-1, -2));
+        transferProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        transferProgress.setVisibility(GONE);
+
+        toolbar = new LinearLayout(activity);
+        toolbar.setOrientation(VERTICAL);
+        toolbar.setPadding(0, dp(2), 0, dp(2));
+        String[] glyphs = {"＋", "✂", "▢", "▣", "✎", "⌫", "↑", "↓", "⌕"};
+        String[] descriptions = {"新建", "剪切", "复制", "粘贴", "重命名", "删除", "导入", "下载", "搜索"};
+        Runnable[] actions = {
+                this::createRemoteFolder, () -> setClipboard("move"), () -> setClipboard("copy"),
+                this::pasteRemoteItem, this::renameRemoteItem, this::deleteRemoteItem,
+                this::chooseImportFile, this::downloadSelected, this::focusSearch
+        };
+        int perRow = compact ? 5 : glyphs.length;
+        for (int rowIndex = 0; rowIndex < (glyphs.length + perRow - 1) / perRow; rowIndex++) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            for (int i = rowIndex * perRow; i < Math.min(glyphs.length, (rowIndex + 1) * perRow); i++) {
+                Button b = iconButton(glyphs[i], descriptions[i], actions[i]);
+                LayoutParams lp = new LayoutParams(0, dp(compact ? 34 : 38), 1);
+                lp.leftMargin = dp(1); lp.rightMargin = dp(1);
+                row.addView(b, lp);
+                if (i <= 6) writeButtons.add(b);
+            }
+            toolbar.addView(row, new LayoutParams(-1, -2));
+        }
+        addView(toolbar, new LayoutParams(-1, -2));
 
         LinearLayout browser = new LinearLayout(activity);
         browser.setOrientation(HORIZONTAL);
@@ -150,8 +223,11 @@ public final class LanSharePanel extends LinearLayout {
 
         LinearLayout devicePane = new LinearLayout(activity);
         devicePane.setOrientation(VERTICAL);
-        devicePane.setBackgroundColor(0xff141e2a);
+        devicePane.setBackgroundColor(0xffeaf0f7);
         browser.addView(devicePane, new LayoutParams(0, -1, compact ? 0.34f : 0.29f));
+        TextView deviceHeading = text("局域网设备", compact ? 9 : 12, 0xff26364a, true);
+        deviceHeading.setPadding(dp(4), dp(4), dp(2), dp(4));
+        devicePane.addView(deviceHeading, new LayoutParams(-1, -2));
         ScrollView deviceScroll = new ScrollView(activity);
         deviceList = new LinearLayout(activity);
         deviceList.setOrientation(VERTICAL);
@@ -161,52 +237,93 @@ public final class LanSharePanel extends LinearLayout {
         LinearLayout remotePane = new LinearLayout(activity);
         remotePane.setOrientation(VERTICAL);
         LayoutParams remotePaneLp = new LayoutParams(0, -1, compact ? 0.66f : 0.71f);
-        remotePaneLp.leftMargin = dp(4);
+        remotePaneLp.leftMargin = dp(3);
         browser.addView(remotePane, remotePaneLp);
         LinearLayout remoteHeader = new LinearLayout(activity);
         remoteHeader.setGravity(Gravity.CENTER_VERTICAL);
-        remoteTitle = text("选择左侧设备以浏览共享文件", compact ? 10 : 13, 0xff91afff, true);
+        remoteHeader.setBackgroundColor(0xffe8eef6);
+        remoteTitle = text("选择左侧设备", compact ? 9 : 12, 0xff1e5da8, true);
         remoteTitle.setSingleLine(true);
         remoteTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         remoteHeader.addView(remoteTitle, new LayoutParams(0, -2, 1));
-        remoteBackButton = button("返回");
-        disconnectButton = button("断开");
-        remoteBackButton.setTextSize(compact ? 9 : 11);
-        disconnectButton.setTextSize(compact ? 9 : 11);
-        remoteBackButton.setVisibility(GONE);
+        disconnectButton = iconButton("⛓", "断开连接", this::disconnectRemote);
+        remoteHeader.addView(disconnectButton, new LayoutParams(dp(compact ? 32 : 40), dp(compact ? 30 : 34)));
         disconnectButton.setVisibility(GONE);
-        remoteHeader.addView(remoteBackButton, new LayoutParams(-2, dp(compact ? 30 : 34)));
-        LayoutParams disconnectLp = new LayoutParams(-2, dp(compact ? 30 : 34));
-        disconnectLp.leftMargin = dp(3);
-        remoteHeader.addView(disconnectButton, disconnectLp);
         remotePane.addView(remoteHeader, new LayoutParams(-1, -2));
-        remoteBackButton.setOnClickListener(v -> {
-            if (remotePath.isEmpty()) return;
-            if (remoteAndroid) remotePath = remoteParents.isEmpty() ? "" : remoteParents.pop();
-            else { int slash = remotePath.lastIndexOf('/'); remotePath = slash < 0 ? "" : remotePath.substring(0, slash); }
-            loadRemote();
-        });
-        disconnectButton.setOnClickListener(v -> disconnectRemote());
 
-        transferStatus = text("传输状态：空闲", compact ? 8 : 10, 0xffa7b9cb, false);
-        transferStatus.setMaxLines(2);
-        remotePane.addView(transferStatus, new LayoutParams(-1, -2));
-        transferProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        transferProgress.setMax(1000);
-        transferProgress.setProgress(0);
-        remotePane.addView(transferProgress, new LayoutParams(-1, dp(compact ? 4 : 6)));
         ScrollView remoteScroll = new ScrollView(activity);
         remoteList = new LinearLayout(activity);
         remoteList.setOrientation(VERTICAL);
+        remoteList.setBackgroundColor(Color.WHITE);
         remoteScroll.addView(remoteList);
         remotePane.addView(remoteScroll, new LayoutParams(-1, 0, 1f));
 
         treeUriText = prefs.getString("tree_uri", "");
+        downloadTreeUriText = prefs.getString("download_tree_uri", "");
         refreshState();
         addEmpty(deviceList, "正在搜索设备…");
         addEmpty(remoteList, "从左侧选择一台设备");
         lastDiscoveryAt = 0;
+        updateToolPermissions();
     }
+
+    private Button iconButton(String glyph, String description, Runnable action) {
+        Button b = button(glyph);
+        b.setContentDescription(description);
+        b.setTextSize(compact ? 16 : 18);
+        b.setTextColor(0xff27384d);
+        b.setBackgroundColor(0xfff8fbff);
+        b.setOnClickListener(v -> action.run());
+        return b;
+    }
+
+    private void openSettings() {
+        boolean active = LanShareService.isActive(activity);
+        boolean writable = prefs.getBoolean("allow_changes", false);
+        String[] options = {
+                "选择本机共享目录",
+                active ? "停止共享" : "开启共享",
+                "手动连接设备",
+                "设置下载文件夹",
+                "共享权限：" + (writable ? "允许更改" : "只读（默认）")
+        };
+        new AlertDialog.Builder(activity).setTitle("文件共享设置").setItems(options, (d, which) -> {
+            if (which == 0) chooseFolder();
+            else if (which == 1) onShareButton();
+            else if (which == 2) manualConnectDialog();
+            else if (which == 3) chooseDownloadFolder();
+            else if (which == 4) {
+                String[] modes = {"只读（其他设备只能浏览和下载）", "允许更改（已配对设备可上传和修改）"};
+                new AlertDialog.Builder(activity).setTitle("共享权限").setSingleChoiceItems(modes, writable ? 1 : 0, (dialog, selected) -> {
+                    boolean next = selected == 1;
+                    prefs.edit().putBoolean("allow_changes", next).apply();
+                    refreshState();
+                    dialog.dismiss();
+                }).setNegativeButton("取消", null).show();
+            }
+        }).setNegativeButton("关闭", null).show();
+    }
+
+    private void chooseDownloadFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        if (Build.VERSION.SDK_INT >= 26 && !downloadTreeUriText.isEmpty()) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(downloadTreeUriText));
+        try { activity.startActivityForResult(i, REQUEST_DOWNLOAD_TREE); }
+        catch (Exception e) { Toast.makeText(activity, "无法打开下载文件夹选择器", Toast.LENGTH_LONG).show(); }
+    }
+
+    private void chooseImportFile() {
+        if (selectedDevice == null || remoteToken.isEmpty()) { Toast.makeText(activity, "请先连接目标设备", Toast.LENGTH_SHORT).show(); return; }
+        if (!remoteWritable) { Toast.makeText(activity, "对方共享为只读模式，无法导入文件", Toast.LENGTH_LONG).show(); return; }
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try { activity.startActivityForResult(i, REQUEST_IMPORT_FILE); }
+        catch (Exception e) { Toast.makeText(activity, "无法打开文件选择器", Toast.LENGTH_LONG).show(); }
+    }
+
+    private void focusSearch() { searchBox.requestFocus(); searchBox.setSelection(searchBox.length()); }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView text(String value, int size, int color, boolean bold) {
