@@ -291,7 +291,7 @@ final class LanShareServer implements AutoCloseable {
         if (value == null) return null;
         String name = value.trim();
         if (name.isEmpty() || name.equals(".") || name.equals("..") || name.length() > 240 ||
-                name.indexOf('/') >= 0 || name.indexOf('\\\\') >= 0 || name.indexOf('\\0') >= 0) return null;
+                name.indexOf('/') >= 0 || name.indexOf((char) 92) >= 0 || name.indexOf((char) 0) >= 0) return null;
         return name;
     }
 
