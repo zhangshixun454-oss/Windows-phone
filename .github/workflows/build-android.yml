@@ -49,7 +49,7 @@ jobs:
           grep -Fq "hasPersistedReadPermission" android-standard/app/src/main/java/com/pcmonitor/app/AmbientPages.java
           grep -Fq "migrateTemperatureBindingsV215" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
           grep -Fq "CPU 封装" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
-          grep -Fq "SPD Hub Temperature" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "isSpdHubTemperature" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
           grep -Fq 'REQUEST_DOWNLOAD_TREE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -Fq 'REQUEST_IMPORT_FILE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
           grep -Fq 'private void abortDownload' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
