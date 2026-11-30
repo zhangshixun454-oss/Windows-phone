@@ -60,19 +60,25 @@ public final class LanSharePanel extends LinearLayout {
     private final boolean compact;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService discoveryIo = Executors.newSingleThreadExecutor();
     private final SharedPreferences prefs;
     private final TextView status, folderLabel, storageLabel, codeLabel, remoteTitle, transferStatus;
-    private final LinearLayout localList, remoteList;
-    private final Button chooseButton, shareButton, browseButton, browsePhoneButton, remoteBackButton;
+    private final LinearLayout deviceList, remoteList;
+    private final Button chooseButton, shareButton, refreshDevicesButton, manualConnectButton, remoteBackButton, disconnectButton;
     private final ProgressBar transferProgress;
+    private final LinkedHashMap<String, RemoteDevice> discoveredDevices = new LinkedHashMap<>();
+    private RemoteDevice selectedDevice;
+    private long lastDiscoveryAt;
+    private boolean discoveryRunning;
     private final Runnable refreshRunnable = new Runnable() {
         @Override public void run() {
             if (destroyed) return;
             refreshState();
+            if (SystemClock.elapsedRealtime() - lastDiscoveryAt >= 5000) refreshDevices();
             handler.postDelayed(this, 1000);
         }
     };
-    private boolean destroyed, pendingStart, pendingChoose, pendingBrowse, pendingPhoneBrowse;
+    private boolean destroyed, pendingStart, pendingChoose, pendingBrowse;
     private String treeUriText = "";
     private String remoteHost = "", remoteToken = "", remotePath = "", pendingDownloadPath = "", pendingDownloadName = "";
     private long pendingDownloadSize;
@@ -92,81 +98,114 @@ public final class LanSharePanel extends LinearLayout {
         TextView heading = text("局域网文件共享", compact ? 17 : 21, 0xffe8f0f8, true);
         addView(heading, new LayoutParams(-1, -2));
         status = text("共享服务尚未开启", compact ? 10 : 12, 0xffa7b9cb, false);
-        status.setPadding(0, dp(3), 0, dp(4));
+        status.setPadding(0, dp(2), 0, dp(3));
         addView(status, new LayoutParams(-1, -2));
 
-        folderLabel = text("共享目录：尚未选择", compact ? 10 : 13, 0xffd1deea, false);
-        folderLabel.setMaxLines(2);
+        folderLabel = text("本机共享目录：尚未选择", compact ? 10 : 13, 0xffd1deea, false);
+        folderLabel.setMaxLines(1);
+        folderLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         addView(folderLabel, new LayoutParams(-1, -2));
-        storageLabel = text("剩余存储：读取中…", compact ? 10 : 12, 0xff55dec1, true);
-        addView(storageLabel, new LayoutParams(-1, -2));
-        codeLabel = text("访问码：—", compact ? 11 : 13, 0xffffc36c, true);
-        addView(codeLabel, new LayoutParams(-1, -2));
+        LinearLayout localInfo = new LinearLayout(activity);
+        localInfo.setOrientation(HORIZONTAL);
+        storageLabel = text("剩余存储：读取中…", compact ? 9 : 11, 0xff55dec1, true);
+        localInfo.addView(storageLabel, new LayoutParams(0, -2, 1));
+        codeLabel = text("访问码：—", compact ? 9 : 11, 0xffffc36c, true);
+        localInfo.addView(codeLabel, new LayoutParams(0, -2, 1));
+        addView(localInfo, new LayoutParams(-1, -2));
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(HORIZONTAL);
-        chooseButton = button("选择目录");
+        chooseButton = button("选择共享目录");
         shareButton = button("开启共享");
-        actions.addView(chooseButton, new LayoutParams(0, dp(compact ? 38 : 44), 1));
-        LayoutParams gap = new LayoutParams(dp(6), 1);
-        actions.addView(new View(activity), gap);
-        actions.addView(shareButton, new LayoutParams(0, dp(compact ? 38 : 44), 1));
+        actions.addView(chooseButton, new LayoutParams(0, dp(compact ? 34 : 40), 1));
+        LayoutParams actionGap = new LayoutParams(dp(5), 1);
+        actions.addView(new View(activity), actionGap);
+        actions.addView(shareButton, new LayoutParams(0, dp(compact ? 34 : 40), 1));
         addView(actions, new LayoutParams(-1, -2));
         chooseButton.setOnClickListener(v -> chooseFolder());
         shareButton.setOnClickListener(v -> onShareButton());
 
-        LinearLayout localHeader = new LinearLayout(activity);
-        localHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView localTitle = text("共享目录文件", compact ? 12 : 14, 0xffe0e8f0, true);
-        localHeader.addView(localTitle, new LayoutParams(0, -2, 1));
-        browseButton = button(compact ? "浏览电脑" : "浏览电脑共享");
-        browsePhoneButton = button(compact ? "浏览手机" : "浏览手机共享");
-        browseButton.setTextSize(compact ? 10 : 12);
-        browsePhoneButton.setTextSize(compact ? 10 : 12);
-        localHeader.addView(browseButton, new LayoutParams(0, dp(compact ? 34 : 40), 1));
-        LayoutParams phoneBrowseLp = new LayoutParams(0, dp(compact ? 34 : 40), 1);
-        phoneBrowseLp.leftMargin = dp(4);
-        localHeader.addView(browsePhoneButton, phoneBrowseLp);
-        addView(localHeader, new LayoutParams(-1, -2));
-        browseButton.setOnClickListener(v -> browseWindows());
-        browsePhoneButton.setOnClickListener(v -> browseAndroidDevices());
+        LinearLayout browserHeader = new LinearLayout(activity);
+        browserHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView devicesHeading = text("局域网设备", compact ? 11 : 14, 0xffe0e8f0, true);
+        browserHeader.addView(devicesHeading, new LayoutParams(0, -2, 1));
+        refreshDevicesButton = button("刷新");
+        manualConnectButton = button("手动连接");
+        refreshDevicesButton.setTextSize(compact ? 9 : 11);
+        manualConnectButton.setTextSize(compact ? 9 : 11);
+        browserHeader.addView(refreshDevicesButton, new LayoutParams(-2, dp(compact ? 30 : 34)));
+        LayoutParams manualLp = new LayoutParams(-2, dp(compact ? 30 : 34));
+        manualLp.leftMargin = dp(4);
+        browserHeader.addView(manualConnectButton, manualLp);
+        addView(browserHeader, new LayoutParams(-1, -2));
+        refreshDevicesButton.setOnClickListener(v -> { lastDiscoveryAt = 0; refreshDevices(); });
+        manualConnectButton.setOnClickListener(v -> manualConnectDialog());
 
-        ScrollView localScroll = new ScrollView(activity);
-        localList = new LinearLayout(activity);
-        localList.setOrientation(VERTICAL);
-        localScroll.addView(localList);
-        LayoutParams localLp = new LayoutParams(-1, 0, compact ? 0.85f : 1f);
-        localLp.topMargin = dp(2);
-        addView(localScroll, localLp);
+        LinearLayout browser = new LinearLayout(activity);
+        browser.setOrientation(HORIZONTAL);
+        LayoutParams browserLp = new LayoutParams(-1, 0, 1f);
+        browserLp.topMargin = dp(3);
+        addView(browser, browserLp);
 
-        remoteTitle = text("电脑共享文件", compact ? 12 : 14, 0xff91afff, true);
-        remoteTitle.setPadding(0, dp(5), 0, dp(2));
-        addView(remoteTitle, new LayoutParams(-1, -2));
-        remoteBackButton = button("← 返回上级目录");
+        LinearLayout devicePane = new LinearLayout(activity);
+        devicePane.setOrientation(VERTICAL);
+        devicePane.setBackgroundColor(0xff141e2a);
+        browser.addView(devicePane, new LayoutParams(0, -1, compact ? 0.34f : 0.29f));
+        ScrollView deviceScroll = new ScrollView(activity);
+        deviceList = new LinearLayout(activity);
+        deviceList.setOrientation(VERTICAL);
+        deviceScroll.addView(deviceList);
+        devicePane.addView(deviceScroll, new LayoutParams(-1, -1));
+
+        LinearLayout remotePane = new LinearLayout(activity);
+        remotePane.setOrientation(VERTICAL);
+        LayoutParams remotePaneLp = new LayoutParams(0, -1, compact ? 0.66f : 0.71f);
+        remotePaneLp.leftMargin = dp(4);
+        browser.addView(remotePane, remotePaneLp);
+        LinearLayout remoteHeader = new LinearLayout(activity);
+        remoteHeader.setGravity(Gravity.CENTER_VERTICAL);
+        remoteTitle = text("选择左侧设备以浏览共享文件", compact ? 10 : 13, 0xff91afff, true);
+        remoteTitle.setSingleLine(true);
+        remoteTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        remoteHeader.addView(remoteTitle, new LayoutParams(0, -2, 1));
+        remoteBackButton = button("返回");
+        disconnectButton = button("断开");
+        remoteBackButton.setTextSize(compact ? 9 : 11);
+        disconnectButton.setTextSize(compact ? 9 : 11);
         remoteBackButton.setVisibility(GONE);
+        disconnectButton.setVisibility(GONE);
+        remoteHeader.addView(remoteBackButton, new LayoutParams(-2, dp(compact ? 30 : 34)));
+        LayoutParams disconnectLp = new LayoutParams(-2, dp(compact ? 30 : 34));
+        disconnectLp.leftMargin = dp(3);
+        remoteHeader.addView(disconnectButton, disconnectLp);
+        remotePane.addView(remoteHeader, new LayoutParams(-1, -2));
         remoteBackButton.setOnClickListener(v -> {
             if (remotePath.isEmpty()) return;
             if (remoteAndroid) remotePath = remoteParents.isEmpty() ? "" : remoteParents.pop();
             else { int slash = remotePath.lastIndexOf('/'); remotePath = slash < 0 ? "" : remotePath.substring(0, slash); }
             loadRemote();
         });
-        addView(remoteBackButton, new LayoutParams(-1, dp(compact ? 32 : 38)));
-        transferStatus = text("传输状态：空闲", compact ? 9 : 11, 0xffa7b9cb, false);
-        addView(transferStatus, new LayoutParams(-1, -2));
+        disconnectButton.setOnClickListener(v -> disconnectRemote());
+
+        transferStatus = text("传输状态：空闲", compact ? 8 : 10, 0xffa7b9cb, false);
+        transferStatus.setMaxLines(2);
+        remotePane.addView(transferStatus, new LayoutParams(-1, -2));
         transferProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         transferProgress.setMax(1000);
         transferProgress.setProgress(0);
-        addView(transferProgress, new LayoutParams(-1, dp(compact ? 4 : 6)));
+        remotePane.addView(transferProgress, new LayoutParams(-1, dp(compact ? 4 : 6)));
         ScrollView remoteScroll = new ScrollView(activity);
         remoteList = new LinearLayout(activity);
         remoteList.setOrientation(VERTICAL);
         remoteScroll.addView(remoteList);
-        LayoutParams remoteLp = new LayoutParams(-1, 0, compact ? 0.75f : 0.9f);
-        addView(remoteScroll, remoteLp);
+        remotePane.addView(remoteScroll, new LayoutParams(-1, 0, 1f));
 
         treeUriText = prefs.getString("tree_uri", "");
         refreshState();
-        refreshLocalFiles();
+        addEmpty(deviceList, "正在搜索设备…");
+        addEmpty(remoteList, "从左侧选择一台设备");
+        lastDiscoveryAt = 0;
+        refreshDevices();
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -186,10 +225,11 @@ public final class LanSharePanel extends LinearLayout {
         if (destroyed) return;
         handler.removeCallbacks(refreshRunnable);
         handler.post(refreshRunnable);
-        refreshLocalFiles();
+        lastDiscoveryAt = 0;
+        refreshDevices();
     }
     public void pause() { handler.removeCallbacks(refreshRunnable); }
-    public void destroy() { destroyed = true; handler.removeCallbacksAndMessages(null); io.shutdownNow(); }
+    public void destroy() { destroyed = true; handler.removeCallbacksAndMessages(null); io.shutdownNow(); discoveryIo.shutdownNow(); }
 
     private void chooseFolder() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -207,7 +247,7 @@ public final class LanSharePanel extends LinearLayout {
                     activity.getContentResolver().takePersistableUriPermission(uri, data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
                     treeUriText = uri.toString();
                     prefs.edit().putString("tree_uri", treeUriText).apply();
-                    refreshState(); refreshLocalFiles();
+                    refreshState();
                     if (pendingChoose) { pendingChoose = false; requestSharePermissions(); }
                 } catch (Exception e) { Toast.makeText(activity, "无法保存此目录的访问权限，请重新选择", Toast.LENGTH_LONG).show(); }
             } else pendingChoose = false;
@@ -229,11 +269,7 @@ public final class LanSharePanel extends LinearLayout {
         }
         if (pendingBrowse) {
             pendingBrowse = false;
-            if (nearbyGranted) browseWindows(); else manualHostDialog();
-        }
-        if (pendingPhoneBrowse) {
-            pendingPhoneBrowse = false;
-            if (nearbyGranted) browseAndroidDevices(); else manualAndroidHostDialog();
+            if (nearbyGranted) refreshDevices();
         }
     }
 
@@ -315,135 +351,71 @@ public final class LanSharePanel extends LinearLayout {
         return "已选择目录";
     }
 
-    private void refreshLocalFiles() {
-        localList.removeAllViews();
-        if (treeUriText.isEmpty()) { addEmpty(localList, "先选择一个共享目录"); return; }
-        io.execute(() -> {
-            ArrayList<String> rows = new ArrayList<>();
-            try {
-                Uri tree = Uri.parse(treeUriText);
-                String id = DocumentsContract.getTreeDocumentId(tree);
-                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
-                String[] columns = {DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE};
-                try (android.database.Cursor c = activity.getContentResolver().query(children, columns, null, null, null)) {
-                    if (c != null) while (c.moveToNext() && rows.size() < 60) {
-                        String name = c.getString(0);
-                        String mime = c.getString(1);
-                        int sizeColumn = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-                        long size = sizeColumn < 0 || c.isNull(sizeColumn) ? 0 : c.getLong(sizeColumn);
-                        rows.add((DocumentsContract.Document.MIME_TYPE_DIR.equals(mime) ? "📁  " : "📄  ") + name + (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime) ? "" : "  ·  " + android.text.format.Formatter.formatFileSize(activity, size)));
-                    }
+    private void refreshDevices() {
+        if (destroyed || discoveryRunning) return;
+        if (Build.VERSION.SDK_INT >= 36 && activity.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES") != PackageManager.PERMISSION_GRANTED) {
+            if (!pendingBrowse) {
+                pendingBrowse = true;
+                activity.requestPermissions(new String[]{"android.permission.NEARBY_WIFI_DEVICES"}, REQUEST_PERMISSIONS);
+            }
+            return;
+        }
+        discoveryRunning = true;
+        lastDiscoveryAt = SystemClock.elapsedRealtime();
+        discoveryIo.execute(() -> {
+            List<RemoteDevice> found = discoverAllDevices();
+            activity.runOnUiThread(() -> {
+                discoveryRunning = false;
+                if (destroyed) return;
+                discoveredDevices.clear();
+                for (RemoteDevice device : found) discoveredDevices.put(device.key(), device);
+                renderDevices();
+                if (found.isEmpty() && selectedDevice == null) {
+                    remoteTitle.setText("未发现共享设备");
+                    remoteList.removeAllViews();
+                    addEmpty(remoteList, "请确认其他设备已开启共享，并连接同一局域网");
                 }
-            } catch (Exception e) { rows.add("无法读取所选目录，请重新选择"); }
-            final ArrayList<String> snapshot = rows;
-            activity.runOnUiThread(() -> {
-                if (destroyed) return;
-                localList.removeAllViews();
-                if (snapshot.isEmpty()) addEmpty(localList, "目录为空");
-                else for (String row : snapshot) addRow(localList, row, false, null);
             });
         });
     }
 
-    private void browseWindows() {
-        if (Build.VERSION.SDK_INT >= 36 && activity.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES") != PackageManager.PERMISSION_GRANTED) {
-            pendingBrowse = true;
-            activity.requestPermissions(new String[]{"android.permission.NEARBY_WIFI_DEVICES"}, REQUEST_PERMISSIONS);
-            return;
-        }
-        String storedHost = activity.getSharedPreferences("monitor", Activity.MODE_PRIVATE).getString("host", "");
-        String storedToken = activity.getSharedPreferences("monitor", Activity.MODE_PRIVATE).getString("token", "");
-        if (!storedHost.isEmpty() && !storedToken.isEmpty()) {
-            remoteHost = storedHost; remoteToken = storedToken; remotePort = 8765; remoteAndroid = false;
-            remotePath = ""; remoteParents.clear(); loadRemote(); return;
-        }
-        status.setText("正在搜索局域网 Windows 电脑…");
-        io.execute(() -> {
-            List<RemoteDevice> found = discoverWindows();
-            activity.runOnUiThread(() -> {
-                if (destroyed) return;
-                if (found.isEmpty()) { manualHostDialog(); return; }
-                String[] labels = new String[found.size()];
-                for (int i = 0; i < found.size(); i++) labels[i] = found.get(i).name + "  ·  " + found.get(i).ip;
-                new AlertDialog.Builder(activity).setTitle("选择 Windows 电脑").setItems(labels, (d, which) -> pairDialog(found.get(which).ip))
-                        .setNegativeButton("取消", null).show();
-            });
-        });
-    }
-
-    private void browseAndroidDevices() {
-        if (Build.VERSION.SDK_INT >= 36 && activity.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES") != PackageManager.PERMISSION_GRANTED) {
-            pendingPhoneBrowse = true;
-            activity.requestPermissions(new String[]{"android.permission.NEARBY_WIFI_DEVICES"}, REQUEST_PERMISSIONS);
-            return;
-        }
-        status.setText("正在搜索已开启共享的 Android 手机…");
-        io.execute(() -> {
-            List<RemoteDevice> found = discoverAndroidDevices();
-            activity.runOnUiThread(() -> {
-                if (destroyed) return;
-                if (found.isEmpty()) { manualAndroidHostDialog(); return; }
-                String[] labels = new String[found.size()];
-                for (int i = 0; i < found.size(); i++) labels[i] = found.get(i).name + "  ·  " + found.get(i).ip;
-                new AlertDialog.Builder(activity).setTitle("选择手机共享设备").setItems(labels, (d, which) -> pairAndroidDialog(found.get(which).ip))
-                        .setNegativeButton("取消", null).show();
-            });
-        });
-    }
-
-    private void manualAndroidHostDialog() {
-        EditText input = new EditText(activity); input.setSingleLine(true); input.setHint("共享手机 IPv4 地址"); input.setInputType(InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(activity).setTitle("未发现共享手机").setMessage("请确认另一部手机已开启共享、连接同一局域网，并检查路由器是否允许设备互访。也可以手动输入手机 IP。")
-                .setView(input).setPositiveButton("下一步", (d, w) -> pairAndroidDialog(input.getText().toString().trim()))
-                .setNegativeButton("取消", null).show();
-    }
-
-    private void pairAndroidDialog(String ip) {
-        EditText pin = new EditText(activity); pin.setSingleLine(true); pin.setHint("共享手机显示的 6 位访问码"); pin.setInputType(InputType.TYPE_CLASS_NUMBER);
-        pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
-        new AlertDialog.Builder(activity).setTitle("连接 Android 手机共享").setMessage("手机：" + ip + "\n请输入对方共享页面显示的 6 位访问码。")
-                .setView(pin).setPositiveButton("连接", (d, w) -> {
-                    String code = pin.getText().toString().trim();
-                    if (!code.matches("[0-9]{6}")) { Toast.makeText(activity, "请输入 6 位数字访问码", Toast.LENGTH_SHORT).show(); return; }
-                    status.setText("正在连接手机共享…");
-                    io.execute(() -> {
-                        try {
-                            JSONObject response = requestJson(ip, LanShareService.TCP_PORT, "/share/pair", null, code, true);
-                            String token = response.getString("token");
-                            activity.runOnUiThread(() -> {
-                                remoteHost = ip; remotePort = LanShareService.TCP_PORT; remoteAndroid = true;
-                                remoteToken = token; remotePath = ""; remoteParents.clear(); loadRemote();
-                            });
-                        } catch (Exception e) { activity.runOnUiThread(() -> status.setText("连接手机失败：" + e.getMessage())); }
-                    });
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private List<RemoteDevice> discoverAndroidDevices() {
+    private List<RemoteDevice> discoverAllDevices() {
         LinkedHashMap<String, RemoteDevice> found = new LinkedHashMap<>();
         try (DatagramSocket socket = new DatagramSocket()) {
-            socket.setBroadcast(true); socket.setSoTimeout(350);
+            socket.setBroadcast(true);
+            socket.setSoTimeout(200);
             byte[] request = "PCMONITOR_DISCOVER_V1".getBytes(StandardCharsets.UTF_8);
-            ArrayList<InetAddress> targets = new ArrayList<>();
-            targets.add(InetAddress.getByName("255.255.255.255"));
+            LinkedHashMap<String, InetAddress> targets = new LinkedHashMap<>();
+            targets.put("255.255.255.255", InetAddress.getByName("255.255.255.255"));
+            java.util.HashSet<String> localAddresses = new java.util.HashSet<>();
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
             while (interfaces != null && interfaces.hasMoreElements()) {
                 NetworkInterface ni = interfaces.nextElement();
-                for (java.net.InterfaceAddress address : ni.getInterfaceAddresses())
-                    if (address.getBroadcast() != null) targets.add(address.getBroadcast());
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (java.net.InterfaceAddress address : ni.getInterfaceAddresses()) {
+                    InetAddress local = address.getAddress();
+                    if (local != null) localAddresses.add(local.getHostAddress());
+                    if (address.getBroadcast() != null) targets.put(address.getBroadcast().getHostAddress(), address.getBroadcast());
+                }
             }
-            for (InetAddress address : targets)
-                try { socket.send(new DatagramPacket(request, request.length, address, LanShareService.UDP_PORT)); } catch (Exception ignored) { }
-            long until = System.currentTimeMillis() + 3000;
-            while (System.currentTimeMillis() < until) {
+            for (InetAddress target : targets.values())
+                try { socket.send(new DatagramPacket(request, request.length, target, LanShareService.UDP_PORT)); } catch (Exception ignored) { }
+            long until = SystemClock.elapsedRealtime() + 1800;
+            while (SystemClock.elapsedRealtime() < until) {
                 try {
                     byte[] buffer = new byte[2048];
                     DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                     socket.receive(packet);
-                    JSONObject json = new JSONObject(new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8));
-                    if (!"PCMONITOR_ANDROID_SHARE_V1".equals(json.optString("service")) || !json.optBoolean("shareReady", false)) continue;
                     String ip = packet.getAddress().getHostAddress();
-                    found.put(ip, new RemoteDevice(json.optString("name", "Android"), ip));
+                    if (localAddresses.contains(ip)) continue;
+                    JSONObject json = new JSONObject(new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8));
+                    String service = json.optString("service");
+                    String name = json.optString("name", service.contains("ANDROID") ? "Android" : "Windows PC");
+                    int port = json.optInt("port", service.contains("ANDROID") ? LanShareService.TCP_PORT : 8765);
+                    if ("PCMONITOR_ANDROID_SHARE_V1".equals(service) && json.optBoolean("shareReady", false))
+                        found.put("android|" + ip, new RemoteDevice(name, ip, port, true));
+                    else if ("PCMONITOR_V1".equals(service) && json.optBoolean("shareReady", false))
+                        found.put("windows|" + ip, new RemoteDevice(name, ip, port, false));
                 } catch (java.net.SocketTimeoutException ignored) { }
                 catch (Exception ignored) { }
             }
@@ -451,28 +423,149 @@ public final class LanSharePanel extends LinearLayout {
         return new ArrayList<>(found.values());
     }
 
-    private void manualHostDialog() {
-        EditText input = new EditText(activity); input.setSingleLine(true); input.setHint("Windows 电脑 IPv4 地址"); input.setInputType(InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(activity).setTitle("未发现 Windows 电脑").setMessage("可检查同一局域网和 Windows 防火墙，或手动输入电脑 IP。")
-                .setView(input).setPositiveButton("下一步", (d, w) -> pairDialog(input.getText().toString().trim()))
-                .setNegativeButton("取消", null).show();
+    private String savedToken(RemoteDevice device) {
+        try {
+            JSONObject all = new JSONObject(prefs.getString("connections", "{}"));
+            JSONObject entry = all.optJSONObject(device.key());
+            return entry == null ? "" : entry.optString("token", "");
+        } catch (Exception ignored) { return ""; }
     }
 
-    private void pairDialog(String ip) {
-        EditText pin = new EditText(activity); pin.setSingleLine(true); pin.setHint("Windows 端 6 位配对码"); pin.setInputType(InputType.TYPE_CLASS_NUMBER); pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
-        new AlertDialog.Builder(activity).setTitle("连接 Windows 文件共享").setMessage("电脑：" + ip + "\n请输入 PC Monitor Windows 窗口中显示的 6 位配对码。")
-                .setView(pin).setPositiveButton("连接", (d, w) -> {
+    private void saveConnection(RemoteDevice device, String token) {
+        try {
+            JSONObject all = new JSONObject(prefs.getString("connections", "{}"));
+            JSONObject entry = new JSONObject();
+            entry.put("name", device.name); entry.put("ip", device.ip);
+            entry.put("port", device.port); entry.put("android", device.android);
+            entry.put("token", token);
+            all.put(device.key(), entry);
+            prefs.edit().putString("connections", all.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void forgetConnection(RemoteDevice device) {
+        try {
+            JSONObject all = new JSONObject(prefs.getString("connections", "{}"));
+            all.remove(device.key());
+            prefs.edit().putString("connections", all.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void renderDevices() {
+        deviceList.removeAllViews();
+        if (discoveredDevices.isEmpty()) {
+            addEmpty(deviceList, "暂未发现共享设备");
+            return;
+        }
+        for (RemoteDevice device : discoveredDevices.values()) {
+            boolean selected = selectedDevice != null && selectedDevice.key().equals(device.key());
+            boolean paired = !savedToken(device).isEmpty();
+            String label = (device.android ? "📱 " : "🖥 ") + device.name + "\\n" + device.ip +
+                    "\\n" + (selected ? "● 当前查看" : paired ? "● 已配对" : "○ 点击配对");
+            addRow(deviceList, label, true, () -> selectDevice(device));
+            View row = deviceList.getChildAt(deviceList.getChildCount() - 1);
+            if (selected && row != null) row.setBackgroundColor(0xff24405b);
+        }
+    }
+
+    private void selectDevice(RemoteDevice device) {
+        selectedDevice = device;
+        remoteHost = device.ip; remotePort = device.port; remoteAndroid = device.android;
+        remotePath = ""; remoteParents.clear();
+        String token = savedToken(device);
+        renderDevices();
+        if (!token.isEmpty()) {
+            remoteToken = token;
+            remoteTitle.setText((device.android ? "手机 · " : "电脑 · ") + device.name);
+            disconnectButton.setVisibility(VISIBLE);
+            loadRemote();
+        } else {
+            remoteToken = "";
+            pairDeviceDialog(device);
+        }
+    }
+
+    private void pairDeviceDialog(RemoteDevice device) {
+        EditText pin = new EditText(activity);
+        pin.setSingleLine(true);
+        pin.setHint("对方显示的 6 位访问码");
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER);
+        pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
+        new AlertDialog.Builder(activity).setTitle("首次连接 · " + device.name)
+                .setMessage((device.android ? "Android 手机：" : "Windows 电脑：") + device.ip + "\\n只需输入一次；双方主动断开后才需要重新配对。")
+                .setView(pin).setPositiveButton("配对并连接", (d, w) -> {
                     String code = pin.getText().toString().trim();
-                    if (!code.matches("[0-9]{6}")) { Toast.makeText(activity, "请输入 6 位数字配对码", Toast.LENGTH_SHORT).show(); return; }
-                    status.setText("正在连接 Windows 文件共享…");
+                    if (!code.matches("[0-9]{6}")) {
+                        Toast.makeText(activity, "请输入 6 位数字访问码", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    status.setText("正在配对 " + device.name + "…");
                     io.execute(() -> {
                         try {
-                            JSONObject response = requestJson(ip, 8765, "/pair", null, code, true);
+                            String pairPath = device.android ? "/share/pair" : "/pair";
+                            JSONObject response = requestJson(device.ip, device.port, pairPath, null, code, true);
                             String token = response.getString("token");
-                            activity.runOnUiThread(() -> { remoteHost = ip; remoteToken = token; remotePort = 8765; remoteAndroid = false; remotePath = ""; remoteParents.clear(); loadRemote(); });
-                        } catch (Exception e) { activity.runOnUiThread(() -> status.setText("连接失败：" + e.getMessage())); }
+                            saveConnection(device, token);
+                            activity.runOnUiThread(() -> {
+                                if (destroyed) return;
+                                selectedDevice = device;
+                                remoteHost = device.ip; remotePort = device.port;
+                                remoteAndroid = device.android; remoteToken = token;
+                                remotePath = ""; remoteParents.clear();
+                                disconnectButton.setVisibility(VISIBLE);
+                                renderDevices(); loadRemote();
+                            });
+                        } catch (Exception e) {
+                            activity.runOnUiThread(() -> status.setText("配对失败：" + e.getMessage()));
+                        }
                     });
                 }).setNegativeButton("取消", null).show();
+    }
+
+    private void manualConnectDialog() {
+        new AlertDialog.Builder(activity).setTitle("手动连接类型")
+                .setItems(new String[]{"Windows 电脑", "Android 手机"}, (d, which) -> {
+                    EditText input = new EditText(activity);
+                    input.setSingleLine(true); input.setHint("设备 IPv4 地址");
+                    new AlertDialog.Builder(activity).setTitle("手动输入设备 IP").setView(input)
+                            .setPositiveButton("继续", (a, b) -> {
+                                String ip = input.getText().toString().trim();
+                                RemoteDevice device = new RemoteDevice(which == 0 ? "Windows PC" : "Android", ip,
+                                        which == 0 ? 8765 : LanShareService.TCP_PORT, which == 1);
+                                selectDevice(device);
+                            }).setNegativeButton("取消", null).show();
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void disconnectRemote() {
+        if (selectedDevice == null || remoteHost.isEmpty() || remoteToken.isEmpty()) return;
+        final RemoteDevice device = selectedDevice;
+        final String host = remoteHost, token = remoteToken;
+        final int port = remotePort;
+        io.execute(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/disconnect").openConnection();
+                c.setConnectTimeout(3000); c.setReadTimeout(3000);
+                c.setRequestMethod("POST"); c.setDoOutput(true);
+                c.setRequestProperty("Authorization", "Bearer " + token);
+                c.setFixedLengthStreamingMode(0);
+                try (OutputStream out = c.getOutputStream()) { }
+                int code = c.getResponseCode();
+                c.disconnect();
+                if (code != 200) throw new IOException("HTTP " + code);
+            } catch (Exception ignored) { }
+            forgetConnection(device);
+            activity.runOnUiThread(() -> {
+                if (destroyed) return;
+                remoteToken = ""; remoteHost = ""; remotePath = ""; remoteParents.clear();
+                selectedDevice = null;
+                remoteTitle.setText("已断开连接");
+                disconnectButton.setVisibility(GONE); remoteBackButton.setVisibility(GONE);
+                remoteList.removeAllViews(); addEmpty(remoteList, "已主动断开；下次连接需要重新输入访问码");
+                status.setText("已断开设备连接");
+                renderDevices();
+            });
+        });
     }
 
     private void loadRemote() {
@@ -481,8 +574,9 @@ public final class LanSharePanel extends LinearLayout {
         final String host = remoteHost, pathAtRequest = remotePath, token = remoteToken;
         final int port = remotePort;
         final boolean fromAndroid = remoteAndroid;
-        remoteTitle.setText((fromAndroid ? "手机共享文件 · " : "电脑共享文件 · ") + host);
+        remoteTitle.setText((fromAndroid ? "手机 · " : "电脑 · ") + (selectedDevice == null ? host : selectedDevice.name));
         remoteBackButton.setVisibility(remotePath.isEmpty() ? GONE : VISIBLE);
+        disconnectButton.setVisibility(remoteToken.isEmpty() ? GONE : VISIBLE);
         remoteList.removeAllViews(); addEmpty(remoteList, "正在读取目录…");
         io.execute(() -> {
             JSONObject result = null; String error = null;
@@ -499,7 +593,16 @@ public final class LanSharePanel extends LinearLayout {
                 remoteLoading = false;
                 if (destroyed) return;
                 remoteList.removeAllViews();
-                if (message != null) { addEmpty(remoteList, "读取失败：" + message); return; }
+                if (message != null) {
+                    addEmpty(remoteList, "读取失败：" + message);
+                    if (message.contains("HTTP 401") && selectedDevice != null) {
+                        forgetConnection(selectedDevice);
+                        remoteToken = "";
+                        disconnectButton.setVisibility(GONE);
+                        pairDeviceDialog(selectedDevice);
+                    }
+                    return;
+                }
                 JSONArray items = snapshot.optJSONArray("items");
                 if (items == null || items.length() == 0) addEmpty(remoteList, "此目录为空");
                 else for (int i = 0; i < items.length(); i++) {
@@ -661,6 +764,11 @@ public final class LanSharePanel extends LinearLayout {
 
     private static final class RemoteDevice {
         final String name, ip;
-        RemoteDevice(String name, String ip) { this.name = name; this.ip = ip; }
+        final int port;
+        final boolean android;
+        RemoteDevice(String name, String ip, int port, boolean android) {
+            this.name = name; this.ip = ip; this.port = port; this.android = android;
+        }
+        String key() { return (android ? "android|" : "windows|") + ip; }
     }
 }
