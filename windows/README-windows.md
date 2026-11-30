@@ -1,4 +1,4 @@
-# PC Monitor Windows V1.1 — HWiNFO 对接试验版
+# PC Monitor Windows V1.1.3 — HWiNFO + LAN Share
 
 基于原 Windows 端源码。保留 HTTP /pair、/metrics、UDP 发现、端口及原令牌规则。手机不必重新编译；重启 EXE 后需新配对码，更换采集源后需重新选择监控项。
 
@@ -28,12 +28,14 @@
 - 未在 Windows 上编译或实机验证。若还有乱码，可临时切换 HWiNFO 英文界面并重启采集端。
 
 
-## LAN Share (V1)
+## LAN Share (V1.1.3)
 
 - PC Monitor starts its HTTP service on TCP 8765 and UDP discovery on 8766 at launch.
-- Click **选择局域网共享文件夹** to choose the only directory exposed to phones. The service is already listening before a folder is selected.
-- Pairing continues to use the six-digit code shown in the app. The same session token authorizes metrics and read-only file access.
-- Click **搜索并浏览 Android 手机共享** to discover a phone that has explicitly enabled sharing, enter the phone's temporary access code, then browse folders and download files.
+- The PC window has two top tabs: **局域网硬件监控** and **文件共享**. The hardware tab retains pairing code and HWiNFO source controls.
+- In **文件共享**, choose the local folder at the top. The left pane continuously discovers active Windows and Android share devices; the right pane browses the selected device.
+- The first connection requires the six-digit access code. The resulting token is stored in the current Windows user profile and reused when switching devices or tabs.
+- **断开连接** revokes the token on the remote peer and removes the saved local token. If the peer stops sharing or actively disconnects, the previous token becomes invalid and a new pairing is required.
+- The standard Windows minimize button remains available; minimizing the window does not stop the HTTP/UDP services or sensor polling.
 - Windows sharing is read-only. Upload, rename, modify, and delete operations are not exposed. The selected root and any reparse-point/junction path are guarded.
 
 ## Windows 7 SP1 compatibility build
