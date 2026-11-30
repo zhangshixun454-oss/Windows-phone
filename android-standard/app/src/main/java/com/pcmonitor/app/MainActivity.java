@@ -124,7 +124,7 @@ void displayModeDialog(){String[] options={"简洁模式（CPU / 独显 GPU / RA
   int maxPage=cover?3:2;
   if(next<0||next>maxPage||ambient==null)return;
   if(next==page){if(next==1||next==2)ambient.show(next);return;}
-  int previous=page, direction=next>previous?1:-1;
+  int previous=page, direction=next>previous?1:-1, transition=++pageTransitionGeneration;
   View[] oldViews=pageViews(previous), newViews=pageViews(next);
   page=next;
   ui.removeCallbacks(tick);
@@ -154,8 +154,7 @@ void displayModeDialog(){String[] options={"简洁模式（CPU / 独显 GPU / RA
    }else{
     v.animate().cancel();
     v.animate().alpha(0f).translationX(-direction*dp(24)).setDuration(180).withEndAction(()->{
-     if(v.getParent()!=null){v.setVisibility(View.GONE);v.setAlpha(1f);v.setTranslationX(0);}
-     if(previous==1||previous==2)ambient.pause();
+     if(transition==pageTransitionGeneration&&page!=previous&&v.getParent()!=null){v.setVisibility(View.GONE);v.setAlpha(1f);v.setTranslationX(0);if(previous==1||previous==2)ambient.pause();}
     }).start();
    }
   }
