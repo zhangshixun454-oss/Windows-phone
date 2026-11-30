@@ -264,6 +264,7 @@ sealed partial class MainForm
         shareDeviceList.ForeColor = Color.FromArgb(222, 232, 242);
         shareDeviceList.BorderStyle = BorderStyle.None;
         shareDeviceList.Font = new Font("Microsoft YaHei UI", 9);
+        shareDeviceList.ItemHeight = 42;
         shareDeviceList.SelectedIndexChanged += async (_, _) =>
         {
             if (updatingDeviceList || shareDeviceList.SelectedItem is not ShareDeviceEntry entry) return;
@@ -274,8 +275,12 @@ sealed partial class MainForm
 
         var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(18, 23, 31), Padding = new Padding(10) };
         var browserHeader = new Panel { Dock = DockStyle.Top, Height = 42 };
+        remoteTitle.AutoSize = false;
         remoteTitle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
-        remoteTitle.Location = new Point(4, 11);
+        remoteTitle.TextAlign = ContentAlignment.MiddleLeft;
+        remoteTitle.Location = new Point(4, 5);
+        remoteTitle.Height = 32;
+        remoteTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         var disconnect = remoteDisconnectButton; disconnect.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         disconnect.Location = new Point(browserHeader.Width - disconnect.Width, 5);
         disconnect.Click += async (_, _) => await DisconnectRemoteAsync();
@@ -287,7 +292,9 @@ sealed partial class MainForm
         {
             disconnect.Left = browserHeader.ClientSize.Width - disconnect.Width;
             back.Left = disconnect.Left - back.Width - 6;
+            remoteTitle.Width = Math.Max(80, back.Left - remoteTitle.Left - 8);
         };
+        remoteTitle.Width = Math.Max(80, browserHeader.ClientSize.Width - 170);
         remoteFiles.BackColor = Color.FromArgb(16, 24, 35);
         remoteFiles.ForeColor = Color.FromArgb(225, 235, 245);
         remoteFiles.BorderStyle = BorderStyle.None;
