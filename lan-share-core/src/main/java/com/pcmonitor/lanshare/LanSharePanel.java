@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -346,7 +347,7 @@ public final class LanSharePanel extends LinearLayout {
         refreshDevices();
     }
     public void pause() { handler.removeCallbacks(refreshRunnable); }
-    public void destroy() { destroyed = true; handler.removeCallbacksAndMessages(null); io.shutdownNow(); discoveryIo.shutdownNow(); }
+    public void destroy() { destroyed = true; cancelDownload.set(true); HttpURLConnection c = activeDownloadConnection; if (c != null) c.disconnect(); handler.removeCallbacksAndMessages(null); io.shutdownNow(); discoveryIo.shutdownNow(); transferIo.shutdownNow(); }
 
     private void chooseFolder() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -357,22 +358,34 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQUEST_TREE) {
+        if (requestCode == REQUEST_TREE || requestCode == REQUEST_DOWNLOAD_TREE) {
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
                 Uri uri = data.getData();
                 try {
-                    activity.getContentResolver().takePersistableUriPermission(uri, data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
-                    treeUriText = uri.toString();
-                    prefs.edit().putString("tree_uri", treeUriText).apply();
-                    refreshState();
-                    if (pendingChoose) { pendingChoose = false; requestSharePermissions(); }
-                } catch (Exception e) { Toast.makeText(activity, "无法保存此目录的访问权限，请重新选择", Toast.LENGTH_LONG).show(); }
-            } else pendingChoose = false;
+                    int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    activity.getContentResolver().takePersistableUriPermission(uri, flags);
+                    if (requestCode == REQUEST_TREE) {
+                        treeUriText = uri.toString();
+                        prefs.edit().putString("tree_uri", treeUriText).apply();
+                        refreshState();
+                        if (pendingChoose) { pendingChoose = false; requestSharePermissions(); }
+                    } else {
+                        downloadTreeUriText = uri.toString();
+                        prefs.edit().putString("download_tree_uri", downloadTreeUriText).apply();
+                        Toast.makeText(activity, "默认下载文件夹已保存", Toast.LENGTH_SHORT).show();
+                        if (pendingDownloadPath.length() > 0) downloadSelected();
+                    }
+                } catch (Exception e) { Toast.makeText(activity, "无法保存文件夹访问权限，请重新选择", Toast.LENGTH_LONG).show(); }
+            } else if (requestCode == REQUEST_TREE) pendingChoose = false;
             return;
         }
-        if (requestCode == REQUEST_DOWNLOAD) {
-            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) downloadTo(data.getData());
-            else { pendingDownloadPath = ""; pendingDownloadName = ""; }
+        if (requestCode == REQUEST_IMPORT_FILE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                try { activity.getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+                catch (Exception ignored) { }
+                uploadToRemote(uri);
+            }
         }
     }
 
@@ -426,8 +439,10 @@ public final class LanSharePanel extends LinearLayout {
     private void confirmStart(int minutes) {
         String duration = minutes == 0 ? "不限时，直到你手动停止" : minutes + " 分钟后自动停止";
         String folder = folderName(Uri.parse(treeUriText));
+        boolean writable = prefs.getBoolean("allow_changes", false);
+        String permission = writable ? "允许已配对设备上传和修改文件" : "只读：其他设备只能浏览和下载";
         new AlertDialog.Builder(activity).setTitle("确认开启手机文件共享")
-                .setMessage("即将只读共享目录「" + folder + "」。局域网内的设备还必须输入本机显示的 6 位访问码才能浏览和下载文件。\n\n共享时长：" + duration + "。\n\n不会允许其他设备修改或删除手机文件。")
+                .setMessage("共享目录「" + folder + "」。局域网内设备必须输入本机显示的 6 位访问码才能连接。\n\n共享时长：" + duration + "。\n共享权限：" + permission + "。")
                 .setPositiveButton("确认开启", (d, w) -> {
                     try { LanShareService.start(activity, Uri.parse(treeUriText), minutes); refreshState(); }
                     catch (Exception e) { Toast.makeText(activity, "启动共享失败：" + e.getMessage(), Toast.LENGTH_LONG).show(); }
@@ -440,7 +455,7 @@ public final class LanSharePanel extends LinearLayout {
         long expires = LanShareService.expiresAt(activity);
         String folder = treeUriText.isEmpty() ? "尚未选择" : folderName(Uri.parse(treeUriText));
         folderLabel.setText("共享目录：" + folder);
-        shareButton.setText(active ? "停止共享" : "开启共享");
+        boolean writable = prefs.getBoolean("allow_changes", false);
         if (active) {
             if (expires > 0) {
                 long seconds = Math.max(0, (expires - System.currentTimeMillis()) / 1000);
@@ -448,9 +463,10 @@ public final class LanSharePanel extends LinearLayout {
             } else status.setText("● 手机共享已开启 · 不限时");
             codeLabel.setText("手机访问码：" + code + "  · TCP " + LanShareService.TCP_PORT);
         } else {
-            status.setText("共享服务尚未开启；选择目录后可临时开放只读访问");
+            status.setText("共享服务尚未开启 · 权限：" + (writable ? "允许更改" : "只读（默认）"));
             codeLabel.setText("访问码：—");
         }
+        codeLabel.setText(active ? codeLabel.getText() : "权限：" + (writable ? "允许更改" : "只读") + " · 访问码：—");
         try {
             StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getAbsolutePath());
             storageLabel.setText("手机剩余存储：" + android.text.format.Formatter.formatFileSize(activity, stat.getAvailableBytes()));
