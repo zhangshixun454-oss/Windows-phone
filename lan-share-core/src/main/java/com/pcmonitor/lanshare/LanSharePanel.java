@@ -72,7 +72,8 @@ public final class LanSharePanel extends LinearLayout {
     private final LinearLayout deviceList, remoteList, toolbar;
     private final Button settingsButton, navBackButton, navForwardButton, navUpButton, refreshDevicesButton,
             disconnectButton, cancelDownloadButton;
-    private final EditText searchBox;
+    private String searchQuery = "";
+    private final Button downloadButton;
     private final ProgressBar transferProgress;
     private final ArrayList<Button> writeButtons = new ArrayList<>();
     private final LinkedHashMap<String, RemoteDevice> discoveredDevices = new LinkedHashMap<>();
@@ -121,33 +122,14 @@ public final class LanSharePanel extends LinearLayout {
 
         LinearLayout titleRow = new LinearLayout(activity);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading = text("文件共享", compact ? 16 : 21, 0xff172334, true);
-        titleRow.addView(heading, new LayoutParams(0, -2, 1));
-        settingsButton = button("⚙");
-        settingsButton.setTextSize(compact ? 19 : 22);
-        settingsButton.setContentDescription("设置");
-        titleRow.addView(settingsButton, new LayoutParams(dp(compact ? 38 : 44), dp(compact ? 34 : 40)));
-        addView(titleRow, new LayoutParams(-1, -2));
-        settingsButton.setOnClickListener(v -> openSettings());
+        TextView heading = text("文件共享", compact ? 12 : 18, 0xff172334, true);
+        fitHeader(heading, compact ? 12 : 18);
+        titleRow.addView(heading, new LayoutParams(0, -1, 1.05f));
 
-        status = text("共享服务尚未开启", compact ? 9 : 12, 0xff65758a, false);
-        addView(status, new LayoutParams(-1, -2));
-        folderLabel = text("共享目录：尚未选择", compact ? 9 : 12, 0xff34445a, false);
-        folderLabel.setMaxLines(1);
-        folderLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        addView(folderLabel, new LayoutParams(-1, -2));
-
-        LinearLayout localInfo = new LinearLayout(activity);
-        localInfo.setOrientation(HORIZONTAL);
-        storageLabel = text("剩余存储：读取中…", compact ? 8 : 11, 0xff087e75, true);
-        localInfo.addView(storageLabel, new LayoutParams(0, -2, 1));
-        codeLabel = text("访问码：—", compact ? 8 : 11, 0xff9a6410, true);
-        localInfo.addView(codeLabel, new LayoutParams(0, -2, 1));
-        addView(localInfo, new LayoutParams(-1, -2));
-
+        status = text("共享服务尚未开启", 12, 0xff65758a, false);
+        folderLabel = text("共享目录：尚未选择", 12, 0xff34445a, false);
         LinearLayout nav = new LinearLayout(activity);
         nav.setGravity(Gravity.CENTER_VERTICAL);
-        nav.setBackgroundColor(0xffe8eef6);
         navBackButton = iconButton("‹", "返回", () -> navigateHistory(-1));
         navForwardButton = iconButton("›", "前进", () -> navigateHistory(1));
         navUpButton = iconButton("↑", "上一级", this::navigateUp);
@@ -156,28 +138,22 @@ public final class LanSharePanel extends LinearLayout {
             refreshDevices();
             loadRemote();
         });
-        nav.addView(navBackButton, new LayoutParams(dp(34), dp(34)));
-        nav.addView(navForwardButton, new LayoutParams(dp(34), dp(34)));
-        nav.addView(navUpButton, new LayoutParams(dp(34), dp(34)));
-        nav.addView(refreshDevicesButton, new LayoutParams(dp(34), dp(34)));
-        searchBox = new EditText(activity);
-        searchBox.setSingleLine(true);
-        searchBox.setTextSize(compact ? 9 : 12);
-        searchBox.setHint("搜索当前目录");
-        searchBox.setPadding(dp(5), 0, dp(5), 0);
-        searchBox.setBackgroundColor(Color.WHITE);
-        LayoutParams searchLp = new LayoutParams(0, dp(compact ? 32 : 36), 1);
-        searchLp.leftMargin = dp(3);
-        nav.addView(searchBox, searchLp);
-        addView(nav, new LayoutParams(-1, -2));
+        for (Button b : new Button[]{navBackButton, navForwardButton, navUpButton, refreshDevicesButton})
+            nav.addView(b, new LayoutParams(0, -1, 1));
+        titleRow.addView(nav, new LayoutParams(0, -1, 1.9f));
         navBackButton.setEnabled(false);
         navForwardButton.setEnabled(false);
         navUpButton.setEnabled(false);
-        searchBox.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int st, int count, int after) { }
-            public void onTextChanged(CharSequence s, int st, int before, int count) { renderRemoteItems(); }
-            public void afterTextChanged(Editable e) { }
-        });
+
+        storageLabel = text("剩余：—", compact ? 9 : 12, 0xff087e75, true);
+        fitHeader(storageLabel, compact ? 9 : 12);
+        titleRow.addView(storageLabel, new LayoutParams(0, -1, 1.15f));
+        codeLabel = text("访问码：—", compact ? 9 : 12, 0xff9a6410, true);
+        fitHeader(codeLabel, compact ? 9 : 12);
+        titleRow.addView(codeLabel, new LayoutParams(0, -1, 1.25f));
+        settingsButton = iconButton("⚙", "设置", this::openSettings);
+        titleRow.addView(settingsButton, new LayoutParams(dp(compact ? 26 : 36), -1));
+        addView(titleRow, new LayoutParams(-1, dp(compact ? 32 : 42)));
 
         LinearLayout transferRow = new LinearLayout(activity);
         transferRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -193,28 +169,25 @@ public final class LanSharePanel extends LinearLayout {
         transferProgress.setVisibility(GONE);
 
         toolbar = new LinearLayout(activity);
-        toolbar.setOrientation(VERTICAL);
+        toolbar.setOrientation(HORIZONTAL);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(0, dp(2), 0, dp(2));
         String[] glyphs = {"＋", "✂", "▢", "▣", "✎", "⌫", "↑", "↓", "⌕"};
         String[] descriptions = {"新建", "剪切", "复制", "粘贴", "重命名", "删除", "导入", "下载", "搜索"};
         Runnable[] actions = {
-                this::createRemoteFolder, () -> setClipboard("move"), () -> setClipboard("copy"),
-                this::pasteRemoteItem, this::renameRemoteItem, this::deleteRemoteItem,
-                this::chooseImportFile, this::downloadSelected, this::focusSearch
+            this::createRemoteFolder, () -> setClipboard("move"), () -> setClipboard("copy"),
+            this::pasteRemoteItem, this::renameRemoteItem, this::deleteRemoteItem,
+            this::chooseImportFile, this::downloadSelected, this::focusSearch
         };
-        int perRow = compact ? 5 : glyphs.length;
-        for (int rowIndex = 0; rowIndex < (glyphs.length + perRow - 1) / perRow; rowIndex++) {
-            LinearLayout row = new LinearLayout(activity);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            for (int i = rowIndex * perRow; i < Math.min(glyphs.length, (rowIndex + 1) * perRow); i++) {
-                Button b = iconButton(glyphs[i], descriptions[i], actions[i]);
-                LayoutParams lp = new LayoutParams(0, dp(compact ? 34 : 38), 1);
-                lp.leftMargin = dp(1); lp.rightMargin = dp(1);
-                row.addView(b, lp);
-                if (i <= 6) writeButtons.add(b);
-            }
-            toolbar.addView(row, new LayoutParams(-1, -2));
+        Button download = null;
+        for (int i = 0; i < glyphs.length; i++) {
+            Button button = iconButton(glyphs[i], descriptions[i], actions[i]);
+            LayoutParams lp = new LayoutParams(0, dp(compact ? 30 : 38), 1);
+            toolbar.addView(button, lp);
+            if (i <= 6) writeButtons.add(button);
+            if (i == 7) download = button;
         }
+        downloadButton = download;
         addView(toolbar, new LayoutParams(-1, -2));
 
         LinearLayout browser = new LinearLayout(activity);
@@ -269,12 +242,65 @@ public final class LanSharePanel extends LinearLayout {
         updateToolPermissions();
     }
 
+    private void fitHeader(TextView view, int maxSp) {
+        view.setSingleLine(true);
+        view.setGravity(Gravity.CENTER);
+        view.setIncludeFontPadding(false);
+        view.setAutoSizeTextTypeUniformWithConfiguration(6, maxSp, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    }
+
     private Button iconButton(String glyph, String description, Runnable action) {
-        Button b = button(glyph);
+        Button b = new Button(activity) {
+            final android.graphics.Paint p = new android.graphics.Paint(3);
+            void line(android.graphics.Canvas c, float x, float y, float x2, float y2) {
+                c.drawLine(x, y, x2, y2, p);
+            }
+            void arrow(android.graphics.Canvas c, boolean up) {
+                float y = up ? 4 : 20, z = up ? 10 : 14;
+                line(c, 12, 4, 12, 20); line(c, 6, z, 12, y); line(c, 12, y, 18, z);
+            }
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                float size = Math.min(dp(compact ? 15 : 19), Math.min(getWidth(), getHeight()) * .70f);
+                if (size <= 0) return;
+                canvas.save();
+                canvas.translate((getWidth()-size)/2, (getHeight()-size)/2);
+                canvas.scale(size/24f, size/24f);
+                p.setStyle(android.graphics.Paint.Style.STROKE);
+                p.setStrokeWidth(1.8f); p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                p.setColor(isEnabled() ? 0xff27384d : 0xffa1aab6);
+                switch (description) {
+                    case "返回": line(canvas,15,5,8,12); line(canvas,8,12,15,19); break;
+                    case "前进": line(canvas,9,5,16,12); line(canvas,16,12,9,19); break;
+                    case "上一级": case "导入": arrow(canvas,true); if(description.equals("导入"))line(canvas,5,21,19,21); break;
+                    case "下载": arrow(canvas,false); line(canvas,5,22,19,22); break;
+                    case "刷新": canvas.drawArc(4,4,20,20,-35,300,false,p); line(canvas,20,4,20,10); line(canvas,20,10,14,10); break;
+                    case "新建": line(canvas,4,12,20,12); line(canvas,12,4,12,20); break;
+                    case "剪切": canvas.drawCircle(6,6,3,p); canvas.drawCircle(6,18,3,p); line(canvas,8,8,21,20); line(canvas,8,16,21,4); break;
+                    case "复制": canvas.drawRoundRect(3,3,16,16,2,2,p); canvas.drawRoundRect(8,8,21,21,2,2,p); break;
+                    case "粘贴": canvas.drawRoundRect(4,5,20,22,2,2,p); canvas.drawRoundRect(8,2,16,7,1,1,p); break;
+                    case "重命名": line(canvas,4,17,16,5); line(canvas,16,5,20,9); line(canvas,20,9,8,21); line(canvas,8,21,3,22); line(canvas,3,22,4,17); break;
+                    case "删除": line(canvas,3,6,21,6); line(canvas,9,3,15,3); canvas.drawRoundRect(6,6,18,22,1,1,p); line(canvas,10,10,10,18); line(canvas,14,10,14,18); break;
+                    case "搜索": canvas.drawCircle(10,10,6.5f,p); line(canvas,15,15,21,21); break;
+                    case "断开连接": canvas.drawRoundRect(3,4,11,13,3,3,p); canvas.drawRoundRect(13,11,21,20,3,3,p); line(canvas,3,21,21,3); break;
+                    case "设置":
+                        canvas.drawCircle(12,12,6.5f,p); canvas.drawCircle(12,12,2.7f,p);
+                        for(int i=0;i<8;i++){canvas.save();canvas.rotate(i*45,12,12);line(canvas,12,2,12,5);canvas.restore();}
+                        break;
+                }
+                canvas.restore();
+            }
+        };
+        b.setText("");
         b.setContentDescription(description);
-        b.setTextSize(compact ? 16 : 18);
-        b.setTextColor(0xff27384d);
-        b.setBackgroundColor(0xfff8fbff);
+        b.setTooltipText(description);
+        b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setPadding(0,0,0,0);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x220b5fa5),
+            new android.graphics.drawable.ColorDrawable(0xfff4f7fb), null));
         b.setOnClickListener(v -> action.run());
         return b;
     }
@@ -283,8 +309,8 @@ public final class LanSharePanel extends LinearLayout {
         boolean active = LanShareService.isActive(activity);
         boolean writable = prefs.getBoolean("allow_changes", false);
         String[] options = {
-                "选择本机共享目录",
-                active ? "停止共享" : "开启共享",
+                "共享目录：" + (treeUriText.isEmpty() ? "尚未选择" : folderName(Uri.parse(treeUriText))) + "（点击修改）",
+                active ? "共享服务已开启（点击停止）" : "共享服务尚未开启（点击开启）",
                 "手动连接设备",
                 "设置下载文件夹",
                 "共享权限：" + (writable ? "允许更改" : "只读（默认）")
@@ -325,7 +351,17 @@ public final class LanSharePanel extends LinearLayout {
         catch (Exception e) { Toast.makeText(activity, "无法打开文件选择器", Toast.LENGTH_LONG).show(); }
     }
 
-    private void focusSearch() { searchBox.requestFocus(); searchBox.setSelection(searchBox.length()); }
+    private void focusSearch() {
+        EditText input = new EditText(activity);
+        input.setSingleLine(true); input.setHint("搜索当前目录"); input.setText(searchQuery);
+        input.setSelection(input.length());
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("搜索当前目录").setView(input)
+            .setPositiveButton("搜索", (d,w) -> { searchQuery = input.getText().toString().trim(); renderRemoteItems(); })
+            .setNeutralButton("清除搜索", (d,w) -> { searchQuery = ""; renderRemoteItems(); })
+            .setNegativeButton("取消", null).create();
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        input.requestFocus(); dialog.show();
+    }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView text(String value, int size, int color, boolean bold) {
@@ -462,16 +498,15 @@ public final class LanSharePanel extends LinearLayout {
                 long seconds = Math.max(0, (expires - System.currentTimeMillis()) / 1000);
                 status.setText("● 手机共享已开启 · 剩余 " + (seconds / 60) + " 分 " + (seconds % 60) + " 秒");
             } else status.setText("● 手机共享已开启 · 不限时");
-            codeLabel.setText("访问码：" + code + " · " + (writable ? "允许更改" : "只读"));
+            codeLabel.setText("访问码：" + code);
         } else {
             status.setText("共享服务尚未开启 · 权限：" + (writable ? "允许更改" : "只读（默认）"));
             codeLabel.setText("访问码：—");
         }
-        codeLabel.setText(active ? codeLabel.getText() : "权限：" + (writable ? "允许更改" : "只读") + " · 访问码：—");
         try {
             StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getAbsolutePath());
-            storageLabel.setText("手机剩余存储：" + android.text.format.Formatter.formatFileSize(activity, stat.getAvailableBytes()));
-        } catch (Exception e) { storageLabel.setText("手机剩余存储：暂不可读取"); }
+            storageLabel.setText("剩余：" + android.text.format.Formatter.formatFileSize(activity, stat.getAvailableBytes()));
+        } catch (Exception e) { storageLabel.setText("剩余：暂不可读取"); }
     }
 
     private String folderName(Uri uri) {
@@ -608,7 +643,7 @@ public final class LanSharePanel extends LinearLayout {
         remoteLoading = false;
         selectedDevice = device;
         remoteHost = device.ip; remotePort = device.port; remoteAndroid = device.android;
-        remotePath = ""; remoteParents.clear(); remoteForwardPaths.clear(); remoteItems.clear(); selectedRemoteItem = null; remoteWritable = false;
+        remotePath = ""; remoteParents.clear(); remoteForwardPaths.clear(); remoteItems.clear(); selectedRemoteItem = null; remoteWritable = false; searchQuery = "";
         String token = savedToken(device);
         renderDevices();
         if (!token.isEmpty()) {
@@ -653,7 +688,7 @@ public final class LanSharePanel extends LinearLayout {
                                 renderDevices(); loadRemote();
                             });
                         } catch (Exception e) {
-                            activity.runOnUiThread(() -> status.setText("配对失败：" + e.getMessage()));
+                            activity.runOnUiThread(() -> Toast.makeText(activity, "配对失败：" + e.getMessage(), Toast.LENGTH_LONG).show());
                         }
                     });
                 }).setNegativeButton("取消", null).show();
@@ -797,7 +832,7 @@ public final class LanSharePanel extends LinearLayout {
     private void renderRemoteItems() {
         remoteList.removeAllViews();
         remoteRows.clear();
-        String query = searchBox == null ? "" : searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
+        String query = searchQuery.toLowerCase(Locale.ROOT);
         int shown = 0;
         for (RemoteItem item : remoteItems) {
             if (!query.isEmpty() && !item.name.toLowerCase(Locale.ROOT).contains(query)) continue;
@@ -838,12 +873,7 @@ public final class LanSharePanel extends LinearLayout {
         boolean connected = !remoteToken.isEmpty() && selectedDevice != null;
         for (Button b : writeButtons) b.setEnabled(connected && remoteWritable);
         boolean fileSelected = selectedRemoteItem != null && !selectedRemoteItem.isDirectory;
-        // Download is the eighth toolbar button; search is always available.
-        if (toolbar != null && toolbar.getChildCount() > 0) {
-            LinearLayout lastRow = (LinearLayout) toolbar.getChildAt(toolbar.getChildCount() - 1);
-            int downloadIndex = compact ? 2 : 7;
-            if (lastRow.getChildCount() > downloadIndex) lastRow.getChildAt(downloadIndex).setEnabled(connected && fileSelected);
-        }
+        if (downloadButton != null) downloadButton.setEnabled(connected && fileSelected);
         navBackButton.setEnabled(!remoteParents.isEmpty());
         navForwardButton.setEnabled(!remoteForwardPaths.isEmpty());
         navUpButton.setEnabled(!remotePath.isEmpty());
