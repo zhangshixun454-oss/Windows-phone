@@ -28,7 +28,12 @@ sealed partial class MainForm:Form {
  string snapshot="{\"ready\":false,\"metrics\":[]}";
  HttpListener? http; UdpClient? udp; Task? sampler;
  public MainForm(){
- Text="PC Monitor — 电脑端"; Width=1120; Height=720; MinimumSize=new Size(860,560); StartPosition=FormStartPosition.CenterScreen;
+ Text="PC Monitor — 电脑端"; AutoScaleMode=AutoScaleMode.Dpi; AutoScaleDimensions=new SizeF(96,96);
+ var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+ float scale=DeviceDpi/96f;
+ Size=new Size(Math.Min(area.Width, (int)(1440*scale)),Math.Min(area.Height,(int)(860*scale)));
+ MinimumSize=new Size(Math.Min(area.Width,(int)(1000*scale)),Math.Min(area.Height,(int)(560*scale)));
+ StartPosition=FormStartPosition.CenterScreen;
  MinimizeBox=true; MaximizeBox=true; FormBorderStyle=FormBorderStyle.Sizable; ShowInTaskbar=true;
  var tabs=new TabControl(){Dock=DockStyle.Fill,Font=new Font("Microsoft YaHei UI",10,FontStyle.Regular)};
  var hardwareTab=new TabPage("局域网硬件监控");
@@ -36,7 +41,6 @@ sealed partial class MainForm:Form {
  var hardwarePanel=new FlowLayoutPanel(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(24),AutoScroll=true};
  hardwarePanel.Controls.Add(new Label(){Text="PC Monitor · 局域网硬件监控",AutoSize=true,Font=new Font("Microsoft YaHei UI",20,FontStyle.Bold),Margin=new Padding(3,3,3,18)});
  var hardwareActions=new FlowLayoutPanel(){AutoSize=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=true};
- var minimize=new Button(){Text="最小化窗口",AutoSize=true}; minimize.Click+=(_,_)=>WindowState=FormWindowState.Minimized; hardwareActions.Controls.Add(minimize);
  var renew=new Button(){Text="生成新配对码 / 断开全部已配对设备",AutoSize=true}; renew.Click+=(_,_)=>{NewPin(true);MessageBox.Show(this,"已撤销全部已配对设备的访问令牌。下次连接需要重新输入配对码。","PC Monitor",MessageBoxButtons.OK,MessageBoxIcon.Information);}; hardwareActions.Controls.Add(renew);
  var fw=new Button(){Text="允许专用局域网防火墙访问",AutoSize=true}; fw.Click+=(_,_)=>Firewall(); hardwareActions.Controls.Add(fw);
  hardwarePanel.Controls.Add(hardwareActions);
