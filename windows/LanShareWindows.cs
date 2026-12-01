@@ -813,7 +813,7 @@ sealed partial class MainForm
     {
         foreach (var button in remoteWriteButtons) button.Enabled = IsRemoteWritable;
         bool selectedFile = remoteFiles.SelectedItems.Count > 0 && remoteFiles.SelectedItems[0].Tag is RemoteShareItem item && !item.IsDirectory;
-        if (remoteDownloadButton != null) remoteDownloadButton.Enabled = selectedFile && selectedRemoteDevice != null && !string.IsNullOrEmpty(remoteToken);
+        if (remoteDownloadButton != null) remoteDownloadButton.Enabled = activeDownloadCts == null && selectedFile && selectedRemoteDevice != null && !string.IsNullOrEmpty(remoteToken);
         remoteBackButton.Enabled = remoteBackStack.Count > 0;
         remoteForwardButton.Enabled = remoteForwardStack.Count > 0;
         remoteUpButton.Enabled = !string.IsNullOrEmpty(remotePath);
@@ -1019,6 +1019,7 @@ sealed partial class MainForm
 
     async Task DownloadSelectedRemoteFileAsync()
     {
+        if (activeDownloadCts != null) return;
         if (selectedRemoteDevice == null || remoteFiles.SelectedItems.Count == 0 ||
             remoteFiles.SelectedItems[0].Tag is not RemoteShareItem item || item.IsDirectory)
         { SetRemoteStatus("请先单击选中一个文件，再点击下载。"); return; }
@@ -1033,6 +1034,7 @@ sealed partial class MainForm
 
     string UniqueLocalDownloadPath(string folder, string name)
     {
+        if (!IsSafeLeafName(name)) throw new IOException("远程文件名无效。");
         string candidate = Path.Combine(folder, name);
         if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
         string baseName = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
@@ -1046,52 +1048,83 @@ sealed partial class MainForm
 
     async Task DownloadRemoteFileAsync(RemoteShareItem item, string destination)
     {
-        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
-        string temporary = destination + ".pcmonitor-" + Guid.NewGuid().ToString("N") + ".part";
+        if (activeDownloadCts != null || selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        var device = selectedRemoteDevice;
+        string token = remoteToken;
+        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, ".pcmonitor-" + Guid.NewGuid().ToString("N") + ".part");
         using var cts = new CancellationTokenSource();
         activeDownloadCts = cts;
         cancelDownloadButton.Visible = true;
         cancelDownloadButton.Enabled = true;
+        cancelDownloadButton.Text = "中止";
+        UpdateRemoteCommandState();
         SetRemoteStatus("0B/" + FormatCompactSize(item.Size) + " · 0B/s");
         long transferred = 0, lastBytes = 0, lastUpdate = 0;
+        long total = item.Size;
+        bool created = false, complete = false, committed = false;
         var clock = Stopwatch.StartNew();
         try
         {
-            string query = (selectedRemoteDevice.IsAndroid ? "?doc=" : "?path=") + Uri.EscapeDataString(item.Path);
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}/share/download{query}");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
-            using var response = await ShareHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            response.EnsureSuccessStatusCode();
-            long total = response.Content.Headers.ContentLength ?? item.Size;
-            await using var input = await response.Content.ReadAsStreamAsync();
-            await using var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true);
-            byte[] buffer = new byte[64 * 1024];
-            int read;
-            while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), cts.Token)) > 0)
+            string query = (device.IsAndroid ? "?doc=" : "?path=") + Uri.EscapeDataString(item.Path);
+            using (var request = new HttpRequestMessage(HttpMethod.Get,
+                $"http://{device.Address}:{device.Port}/share/download{query}"))
             {
-                await output.WriteAsync(buffer.AsMemory(0, read), cts.Token);
-                transferred += read;
-                long now = clock.ElapsedMilliseconds;
-                if (now - lastUpdate >= 300)
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                using var response = await ShareHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                response.EnsureSuccessStatusCode();
+                total = response.Content.Headers.ContentLength ?? item.Size;
+                await using (var input = await response.Content.ReadAsStreamAsync(cts.Token))
+                await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true))
                 {
-                    long speed = (transferred - lastBytes) * 1000 / Math.Max(1, now - lastUpdate);
-                    SetRemoteStatus($"{FormatCompactSize(transferred)}/{FormatCompactSize(total)} · {FormatCompactSize(speed)}/s");
-                    lastBytes = transferred; lastUpdate = now;
+                    created = true;
+                    byte[] buffer = new byte[128 * 1024];
+                    int read;
+                    while ((read = await input.ReadAsync(buffer.AsMemory(), cts.Token)) > 0)
+                    {
+                        await output.WriteAsync(buffer.AsMemory(0, read), cts.Token);
+                        transferred += read;
+                        long now = clock.ElapsedMilliseconds;
+                        if (now - lastUpdate >= 300)
+                        {
+                            long speed = (transferred - lastBytes) * 1000 / Math.Max(1, now - lastUpdate);
+                            SetRemoteStatus($"{FormatCompactSize(transferred)}/{FormatCompactSize(total)} · {FormatCompactSize(speed)}/s");
+                            lastBytes = transferred; lastUpdate = now;
+                        }
+                    }
+                    if (total >= 0 && transferred != total) throw new IOException("下载长度与远程文件大小不一致，请刷新目录后重试。");
+                    await output.FlushAsync(cts.Token);
+                } // Both streams are closed before renaming. Required on Windows.
+            }
+            cts.Token.ThrowIfCancellationRequested();
+            complete = true;
+            // Never overwrite a file that appeared while the transfer was running.
+            for (int attempt=0;;attempt++)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                try { File.Move(temporary, destination); committed = true; break; }
+                catch (IOException) when (attempt < 5)
+                {
+                    if (File.Exists(destination) || Directory.Exists(destination))
+                        destination = UniqueLocalDownloadPath(Path.GetDirectoryName(destination)!, item.Name);
+                    else await Task.Delay(200, cts.Token);
                 }
             }
-            File.Move(temporary, destination);
             SetRemoteStatus($"{FormatCompactSize(transferred)}/{FormatCompactSize(total)} · 完成");
         }
         catch (OperationCanceledException)
         {
-            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
-            SetRemoteStatus("下载已中止，未完成文件已删除");
+            bool removed = !created || TryRemoveDownloadPart(temporary);
+            SetRemoteStatus(removed ? "下载已中止，未完成文件已删除" : "下载已中止，临时文件无法删除：" + temporary);
         }
         catch (Exception e)
         {
-            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
-            SetRemoteStatus("下载失败：" + e.Message);
+            if (complete && !committed)
+                SetRemoteStatus("文件已完整下载，但无法重命名；数据保留在：" + temporary + " · " + e.Message);
+            else
+            {
+                bool removed = !created || TryRemoveDownloadPart(temporary);
+                SetRemoteStatus("下载失败：" + e.Message + (removed ? "" : " · 临时文件未删除：" + temporary));
+            }
         }
         finally
         {
@@ -1099,7 +1132,14 @@ sealed partial class MainForm
             cancelDownloadButton.Visible = false;
             cancelDownloadButton.Enabled = true;
             cancelDownloadButton.Text = "中止";
+            UpdateRemoteCommandState();
         }
+    }
+
+    static bool TryRemoveDownloadPart(string path)
+    {
+        try { File.Delete(path); return !File.Exists(path); }
+        catch { return false; }
     }
 
     void AbortRemoteDownload()
