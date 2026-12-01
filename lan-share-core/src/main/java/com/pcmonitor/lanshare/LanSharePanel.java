@@ -164,6 +164,14 @@ public final class LanSharePanel extends LinearLayout {
         cancelDownloadButton.setVisibility(GONE);
         cancelDownloadButton.setOnClickListener(v -> abortDownload());
         transferRow.addView(cancelDownloadButton, new LayoutParams(-2, dp(compact ? 28 : 32)));
+        transferRow.setVisibility(GONE);
+        transferStatus.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            public void onTextChanged(CharSequence s,int start,int before,int count) {
+                transferRow.setVisibility(s.length() == 0 ? GONE : VISIBLE);
+            }
+            public void afterTextChanged(Editable e) {}
+        });
         addView(transferRow, new LayoutParams(-1, -2));
         transferProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         transferProgress.setVisibility(GONE);
@@ -308,9 +316,13 @@ public final class LanSharePanel extends LinearLayout {
     private void openSettings() {
         boolean active = LanShareService.isActive(activity);
         boolean writable = prefs.getBoolean("allow_changes", false);
+        long remaining = Math.max(0, (LanShareService.expiresAt(activity) - System.currentTimeMillis()) / 1000);
+        String serviceState = !active ? "共享服务尚未开启（点击开启）" :
+            LanShareService.expiresAt(activity) > 0 ? "共享服务已开启 · 剩余 " + (remaining / 60) + " 分 " + (remaining % 60) + " 秒（点击停止）" :
+            "共享服务已开启 · 不限时（点击停止）";
         String[] options = {
                 "共享目录：" + (treeUriText.isEmpty() ? "尚未选择" : folderName(Uri.parse(treeUriText))) + "（点击修改）",
-                active ? "共享服务已开启（点击停止）" : "共享服务尚未开启（点击开启）",
+                serviceState,
                 "手动连接设备",
                 "设置下载文件夹",
                 "共享权限：" + (writable ? "允许更改" : "只读（默认）")
@@ -359,8 +371,8 @@ public final class LanSharePanel extends LinearLayout {
             .setPositiveButton("搜索", (d,w) -> { searchQuery = input.getText().toString().trim(); renderRemoteItems(); })
             .setNeutralButton("清除搜索", (d,w) -> { searchQuery = ""; renderRemoteItems(); })
             .setNegativeButton("取消", null).create();
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         input.requestFocus(); dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
