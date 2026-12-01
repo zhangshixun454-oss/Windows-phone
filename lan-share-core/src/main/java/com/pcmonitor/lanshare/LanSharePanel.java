@@ -651,6 +651,9 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     private void selectDevice(RemoteDevice device) {
+        if (selectedDevice == null || !device.ip.equals(selectedDevice.ip) || device.port != selectedDevice.port) {
+            clipboardOperation = ""; clipboardPath = ""; clipboardParent = ""; clipboardName = "";
+        }
         remoteGeneration++;
         remoteLoading = false;
         selectedDevice = device;
@@ -730,9 +733,9 @@ public final class LanSharePanel extends LinearLayout {
         remoteLoading = false;
         io.execute(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/disconnect").openConnection();
+                HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/disconnect").openConnection(java.net.Proxy.NO_PROXY);
                 c.setConnectTimeout(3000); c.setReadTimeout(3000);
-                c.setRequestMethod("POST"); c.setDoOutput(true);
+                c.setInstanceFollowRedirects(false); c.setRequestMethod("POST"); c.setDoOutput(true);
                 c.setRequestProperty("Authorization", "Bearer " + token);
                 c.setFixedLengthStreamingMode(0);
                 try (OutputStream out = c.getOutputStream()) { }
@@ -931,8 +934,12 @@ public final class LanSharePanel extends LinearLayout {
                 body.put("destination", remotePath);
             }
         } catch (Exception ignored) { }
-        runRemoteOperation(body, clipboardOperation.equals("move") ? "已移动" : "已复制");
-        if (clipboardOperation.equals("move")) { clipboardOperation = ""; clipboardPath = ""; }
+        final String operation = clipboardOperation, source = clipboardPath;
+        runRemoteOperation(body, operation.equals("move") ? "已移动" : "已复制", () -> {
+            if (operation.equals("move") && operation.equals(clipboardOperation) && source.equals(clipboardPath)) {
+                clipboardOperation = ""; clipboardPath = ""; clipboardParent = ""; clipboardName = "";
+            }
+        });
     }
 
     private void renameRemoteItem() {
@@ -963,18 +970,27 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     private void runRemoteOperation(JSONObject body, String success) {
+        runRemoteOperation(body, success, null);
+    }
+
+    private void runRemoteOperation(JSONObject body, String success, Runnable onSuccess) {
         if (selectedDevice == null || remoteToken.isEmpty()) return;
         final String host = remoteHost, token = remoteToken;
-        final int port = remotePort;
+        final int port = remotePort, generation = remoteGeneration;
         io.execute(() -> {
             String error = null;
-            try { requestJsonPost(host, port, "/share/ops", token, body); }
-            catch (Exception e) { error = e.getMessage(); }
+            try {
+                JSONObject result = requestJsonPost(host, port, "/share/ops", token, body);
+                if (!result.optBoolean("ok", false)) throw new IOException("对方未确认操作成功");
+            } catch (Exception e) { error = e.getMessage() == null ? e.toString() : e.getMessage(); }
             final String message = error;
             activity.runOnUiThread(() -> {
-                if (destroyed) return;
+                if (destroyed || generation != remoteGeneration) return;
                 if (message != null) Toast.makeText(activity, "操作失败：" + message, Toast.LENGTH_LONG).show();
-                else Toast.makeText(activity, success, Toast.LENGTH_SHORT).show();
+                else {
+                    if (onSuccess != null) onSuccess.run();
+                    Toast.makeText(activity, success, Toast.LENGTH_SHORT).show();
+                }
                 loadRemote();
             });
         });
@@ -1019,7 +1035,7 @@ public final class LanSharePanel extends LinearLayout {
                 if (partial == null) throw new IOException("无法在默认下载文件夹创建文件");
                 activePartialDownloadUri = partial;
                 String query = (fromAndroid ? "?doc=" : "?path=") + URLEncoder.encode(item.path, "UTF-8");
-                connection = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/download" + query).openConnection();
+                connection = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/download" + query).openConnection(java.net.Proxy.NO_PROXY);
                 activeDownloadConnection = connection;
                 connection.setConnectTimeout(8000); connection.setReadTimeout(60_000);
                 connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -1120,8 +1136,8 @@ public final class LanSharePanel extends LinearLayout {
             HttpURLConnection c = null;
             try {
                 String query = (toAndroid ? "?doc=" : "?path=") + URLEncoder.encode(parentPath, "UTF-8") + "&name=" + URLEncoder.encode(fileName, "UTF-8");
-                c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/upload" + query).openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(60_000); c.setRequestMethod("POST"); c.setDoOutput(true);
+                c = (HttpURLConnection) new URL("http://" + host + ":" + port + "/share/upload" + query).openConnection(java.net.Proxy.NO_PROXY);
+                c.setConnectTimeout(8000); c.setReadTimeout(60_000); c.setInstanceFollowRedirects(false); c.setRequestMethod("POST"); c.setDoOutput(true);
                 c.setFixedLengthStreamingMode(fileSize); c.setRequestProperty("Authorization", "Bearer " + token);
                 c.setRequestProperty("Content-Type", "application/octet-stream");
                 try (InputStream in = activity.getContentResolver().openInputStream(uri); OutputStream out = c.getOutputStream()) {
@@ -1177,10 +1193,10 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     private JSONObject requestJsonPost(String host, int port, String path, String token, JSONObject body) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + path).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + path).openConnection(java.net.Proxy.NO_PROXY);
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-        c.setConnectTimeout(5000); c.setReadTimeout(30_000); c.setUseCaches(false);
-        c.setRequestMethod("POST"); c.setDoOutput(true); c.setFixedLengthStreamingMode(bytes.length);
+        c.setConnectTimeout(5000); c.setReadTimeout(600_000); c.setUseCaches(false);
+        c.setInstanceFollowRedirects(false); c.setRequestMethod("POST"); c.setDoOutput(true); c.setFixedLengthStreamingMode(bytes.length);
         c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
         c.setRequestProperty("Authorization", "Bearer " + token);
         try {
@@ -1203,10 +1219,10 @@ public final class LanSharePanel extends LinearLayout {
     }
 
     private JSONObject requestJson(String host, int port, String path, String token, String pin, boolean post) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + path).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL("http://" + host + ":" + port + path).openConnection(java.net.Proxy.NO_PROXY);
         c.setConnectTimeout(5000); c.setReadTimeout(10_000); c.setUseCaches(false); c.setInstanceFollowRedirects(false);
         try {
-            if (post) { c.setRequestMethod("POST"); c.setDoOutput(true); c.setFixedLengthStreamingMode(0); c.setRequestProperty("X-Pair-Code", pin); try (OutputStream out = c.getOutputStream()) { } }
+            if (post) { c.setInstanceFollowRedirects(false); c.setRequestMethod("POST"); c.setDoOutput(true); c.setFixedLengthStreamingMode(0); c.setRequestProperty("X-Pair-Code", pin); try (OutputStream out = c.getOutputStream()) { } }
             if (token != null) c.setRequestProperty("Authorization", "Bearer " + token);
             int code = c.getResponseCode();
             if (code != 200) throw new java.io.IOException("HTTP " + code);
