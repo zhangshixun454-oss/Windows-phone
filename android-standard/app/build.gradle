@@ -1,0 +1,30 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.pcmonitor.app'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.pcmonitor.app'
+        minSdk 30
+        targetSdk 36
+        versionCode 16
+        versionName '2.2.0'
+    }
+    flavorDimensions 'display'
+    productFlavors {
+        standard {
+            dimension 'display'
+            buildConfigField 'boolean', 'COVER_EDITION', 'false'
+            manifestPlaceholders = [appLabel: 'PC Monitor']
+        }
+        cover {
+            dimension 'display'
+            applicationIdSuffix '.cover'
+            buildConfigField 'boolean', 'COVER_EDITION', 'true'
+            manifestPlaceholders = [appLabel: 'PC Monitor Z Flip5 外屏版']
+        }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies { implementation project(':lan-share-core') }

@@ -1,0 +1,12 @@
+.gradle/
+**/.gradle/
+**/build/
+**/obj/
+**/bin/
+**/local.properties
+*.apk
+*.aab
+*.user
+*.suo
+.DS_Store
+Thumbs.db

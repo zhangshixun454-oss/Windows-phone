@@ -1,0 +1,50 @@
+name: PC Monitor - Android Standard APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build-standard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Locate standard Android project
+        shell: bash
+        run: |
+          if [ -f android-standard/settings.gradle ] && [ -f android-standard/app/build.gradle ] && grep -Eq "COVER_EDITION.*'false'" android-standard/app/build.gradle; then
+            project=android-standard
+          else
+            mapfile -t projects < <(find . -type f -name settings.gradle -print | while IFS= read -r file; do
+              dir="$(dirname "$file")"
+              if [ -f "$dir/app/build.gradle" ] && grep -Eq "COVER_EDITION.*'false'" "$dir/app/build.gradle"; then
+                printf '%s\n' "$dir"
+              fi
+            done)
+            if [ "${#projects[@]}" -ne 1 ]; then
+              echo "Expected exactly one standard Android project; found ${#projects[@]}"
+              find . -name settings.gradle -o -name build.gradle
+              exit 1
+            fi
+            project="${projects[0]}"
+          fi
+          echo "PROJECT_DIR=$project" >> "$GITHUB_ENV"
+      - run: gradle -p "$PROJECT_DIR" :app:assembleDebug
+      - name: Prepare APK
+        run: |
+          mkdir -p dist
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" dist/PCMonitor-Standard.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-Standard
+          path: dist/PCMonitor-Standard.apk
+          if-no-files-found: error

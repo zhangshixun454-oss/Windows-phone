@@ -1,0 +1,94 @@
+name: Android APKs - PC Monitor V2.2.0
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-standard/**'
+      - 'android-lan-share/**'
+      - 'lan-share-core/**'
+      - 'windows/**'
+      - 'README.md'
+      - '.github/workflows/build-android.yml'
+  pull_request:
+    paths:
+      - 'android-standard/**'
+      - 'android-lan-share/**'
+      - 'lan-share-core/**'
+      - 'windows/**'
+      - 'README.md'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK 36
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Verify V2.2.0 source features
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q "versionCode 16" android-standard/app/build.gradle
+          grep -q "versionName '2.2.0'" android-standard/app/build.gradle
+          grep -q "versionCode 4" android-lan-share/app/build.gradle
+          grep -q "versionName '1.1.0'" android-lan-share/app/build.gradle
+          grep -Fq "new LanSharePanel(this,cover)" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "pageTransitionGeneration" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "copyToPrivateStorage" android-standard/app/src/main/java/com/pcmonitor/app/AmbientPages.java
+          grep -Fq "hasPersistedReadPermission" android-standard/app/src/main/java/com/pcmonitor/app/AmbientPages.java
+          grep -Fq "migrateTemperatureBindingsV215" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "CPU 封装" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq "isSpdHubTemperature" android-standard/app/src/main/java/com/pcmonitor/app/MainActivity.java
+          grep -Fq 'REQUEST_DOWNLOAD_TREE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -Fq 'REQUEST_IMPORT_FILE' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -Fq 'private void abortDownload' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -Fq 'private void downloadSelected' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -Fq 'allow_changes' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanSharePanel.java
+          grep -Fq 'trusted_share_tokens' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanShareServer.java
+          grep -Fq '"/share/ops"' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanShareServer.java
+          grep -Fq '"/share/upload"' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanShareServer.java
+          grep -Fq 'copyDocument' lan-share-core/src/main/java/com/pcmonitor/lanshare/LanShareServer.java
+      - name: Build standard and Z Flip5 cover APKs
+        run: gradle -p android-standard :app:assembleStandardDebug :app:assembleCoverDebug --stacktrace
+      - name: Build standalone LAN Share APK
+        run: gradle -p android-lan-share :app:assembleDebug --stacktrace
+      - name: Prepare APK artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/android
+          cp android-standard/app/build/outputs/apk/standard/debug/app-standard-debug.apk dist/android/PCMonitor-Standard-V2.2.0.apk
+          cp android-standard/app/build/outputs/apk/cover/debug/app-cover-debug.apk dist/android/PCMonitor-ZFlip5-Cover-V2.2.0.apk
+          cp android-lan-share/app/build/outputs/apk/debug/app-debug.apk dist/android/PCMonitor-LAN-Share-V1.1.0.apk
+          ls -lh dist/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-Android-V2.2.0-Builds
+          path: dist/android/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Package complete source archive
+        run: |
+          mkdir -p dist/source
+          zip -qr dist/source/PCMonitor-V2.2.0-Source.zip android-standard android-lan-share lan-share-core windows .github README.md -x '*/build/*' '*/.gradle/*' '*/.idea/*' '*/bin/*' '*/obj/*' '*.apk' '*.exe' '*.pdb'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCMonitor-V2.2.0-Source
+          path: dist/source/*.zip
+          if-no-files-found: error
+          retention-days: 14
