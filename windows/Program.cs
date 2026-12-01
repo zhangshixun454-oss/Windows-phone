@@ -31,7 +31,7 @@ sealed partial class MainForm:Form {
  Text="PC Monitor — 电脑端"; AutoScaleMode=AutoScaleMode.Dpi; AutoScaleDimensions=new SizeF(96,96);
  var area=Screen.FromPoint(Cursor.Position).WorkingArea;
  float scale=DeviceDpi/96f;
- Size=new Size(Math.Min(area.Width, (int)(1440*scale)),Math.Min(area.Height,(int)(860*scale)));
+ Size=new Size(Math.Min(area.Width,1430),Math.Min(area.Height,711));
  MinimumSize=new Size(Math.Min(area.Width,(int)(1000*scale)),Math.Min(area.Height,(int)(560*scale)));
  StartPosition=FormStartPosition.CenterScreen;
  MinimizeBox=true; MaximizeBox=true; FormBorderStyle=FormBorderStyle.Sizable; ShowInTaskbar=true;
@@ -64,7 +64,11 @@ sealed partial class MainForm:Form {
  tabs.TabPages.Add(hardwareTab); tabs.TabPages.Add(shareTab);
  Controls.Add(tabs);
  NewPin(false);
- Shown+=(_,_)=>{Start();StartShareDeviceDiscovery();};
+ Shown+=(_,_)=>{
+ var work=Screen.FromControl(this).WorkingArea;
+ Size=new Size(Math.Min(work.Width,1430),Math.Min(work.Height,711));
+ Location=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);
+ Start();StartShareDeviceDiscovery();};
  FormClosing+=(_,_)=>{StopShareDeviceDiscovery();stop.Cancel();http?.Close();udp?.Dispose();};
  }
  void NewPin(bool revoke){lock(pairLock){pin=RandomNumberGenerator.GetInt32(0,1000000).ToString("D6");expires=DateTime.UtcNow.AddMinutes(5); failures=0;nextAttempt=DateTime.MinValue;if(revoke){tokens.Clear();PersistTrustedTokens();}pinLabel.Text="配对码："+pin;}}
