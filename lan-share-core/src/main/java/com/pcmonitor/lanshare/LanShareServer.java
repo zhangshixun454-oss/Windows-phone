@@ -215,8 +215,15 @@ final class LanShareServer implements AutoCloseable {
                 if (!canModify()) { writeJson(out, 403, error("read_only")); return; }
                 long length = parseLength(headers.get("content-length"));
                 if (length < 0 || length > 1_000_000) { writeJson(out, 413, error("invalid_operation_body")); return; }
-                JSONObject operation = new JSONObject(new String(readExact(in, (int) length), StandardCharsets.UTF_8));
-                writeJson(out, 200, applyOperation(operation));
+                try {
+                    JSONObject operation = new JSONObject(new String(readExact(in, (int) length), StandardCharsets.UTF_8));
+                    writeJson(out, 200, applyOperation(operation));
+                } catch (SecurityException e) {
+                    writeJson(out, 403, error("access_denied: " + e.getMessage()));
+                } catch (Exception e) {
+                    android.util.Log.w("LanShareServer", "File operation failed", e);
+                    writeJson(out, 400, error(e.getMessage() == null ? "request_failed" : e.getMessage()));
+                }
                 return;
             }
             if ("POST".equals(method) && "/share/upload".equals(path)) {
@@ -278,38 +285,165 @@ final class LanShareServer implements AutoCloseable {
         return context.getSharedPreferences(LanShareService.PREFS, Context.MODE_PRIVATE).getBoolean("allow_changes", false);
     }
 
-    private JSONObject applyOperation(JSONObject op) throws Exception {
+    private String operationDirectory(JSONObject op, String field) throws Exception {
+        if (!op.has(field) || op.isNull(field)) throw new IOException("missing_directory: " + field);
+        String encoded = op.getString(field);
+        String id = encoded.isEmpty() ? rootDocumentId : decodeDocId(encoded);
+        if (id == null || !isWithinTree(id)) throw new SecurityException("invalid_directory");
+        if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(documentMetadata(id).mime))
+            throw new IOException("not_a_directory");
+        return id;
+    }
+
+    private static final class DocumentMetadata {
+        String name, mime;
+        long size;
+        int flags;
+    }
+
+    private DocumentMetadata documentMetadata(String id) throws Exception {
+        try (Cursor c = resolver.query(documentUri(id), new String[]{
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_FLAGS
+        }, null, null, null)) {
+            if (c == null || !c.moveToFirst()) throw new IOException("document_unavailable");
+            DocumentMetadata m = new DocumentMetadata();
+            m.name = c.getString(0);
+            m.mime = c.getString(1);
+            m.size = c.isNull(2) ? -1 : c.getLong(2);
+            m.flags = c.getInt(3);
+            return m;
+        }
+    }
+
+    private boolean containsDirectChild(String parentId, String childId, String name) throws Exception {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId);
+        try (Cursor c = resolver.query(children, new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        }, null, null, null)) {
+            if (c == null) throw new IOException("directory_unavailable");
+            while (c.moveToNext()) {
+                if (childId != null && childId.equals(c.getString(0))) return true;
+                if (name != null && name.equalsIgnoreCase(c.getString(1))) return true;
+            }
+            return false;
+        }
+    }
+
+    private synchronized JSONObject applyOperation(JSONObject op) throws Exception {
+        if (!running || !canModify()) throw new SecurityException("read_only");
         String action = op.optString("op", "");
         String sourceId = decodeDocId(op.optString("doc", ""));
-        String destinationId = decodeDocId(op.optString("destination", ""));
-        String sourceParentId = decodeDocId(op.optString("sourceParent", ""));
         String name = safeName(op.optString("name", ""));
         Uri result = null;
         if ("mkdir".equals(action)) {
-            String parent = decodeDocId(op.optString("parent", ""));
-            if (parent == null) parent = rootDocumentId;
-            if (!isWithinTree(parent) || name == null) throw new SecurityException("invalid_destination");
+            String parent = operationDirectory(op, "parent");
+            if (name == null) throw new IOException("invalid_name");
+            if (containsDirectChild(parent, null, name)) throw new IOException("destination_exists");
             result = DocumentsContract.createDocument(resolver, documentUri(parent), DocumentsContract.Document.MIME_TYPE_DIR, name);
-        } else if ("delete".equals(action)) {
-            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId)) throw new SecurityException("invalid_source");
-            DocumentsContract.deleteDocument(resolver, documentUri(sourceId));
-        } else if ("rename".equals(action)) {
-            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId) || name == null) throw new SecurityException("invalid_source");
-            result = DocumentsContract.renameDocument(resolver, documentUri(sourceId), name);
-        } else if ("copy".equals(action) || "move".equals(action)) {
-            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId) ||
-                    destinationId == null || !isWithinTree(destinationId)) throw new SecurityException("invalid_source_or_destination");
-            Uri source = documentUri(sourceId), destination = documentUri(destinationId);
-            if ("copy".equals(action)) result = DocumentsContract.copyDocument(resolver, source, destination);
-            else {
-                if (sourceParentId == null || !isWithinTree(sourceParentId)) throw new SecurityException("invalid_source_parent");
-                result = DocumentsContract.moveDocument(resolver, source, documentUri(sourceParentId), destination);
+            if (result == null) throw new IOException("create_failed");
+        } else if ("delete".equals(action) || "rename".equals(action) || "copy".equals(action) || "move".equals(action)) {
+            if (sourceId == null || sourceId.equals(rootDocumentId) || !isWithinTree(sourceId))
+                throw new SecurityException("invalid_source");
+            Uri source = documentUri(sourceId);
+            if ("delete".equals(action)) {
+                if (!DocumentsContract.deleteDocument(resolver, source)) throw new IOException("delete_failed");
+            } else if ("rename".equals(action)) {
+                if (name == null) throw new IOException("invalid_name");
+                result = DocumentsContract.renameDocument(resolver, source, name);
+                if (result == null) throw new IOException("rename_failed");
+            } else {
+                boolean move = "move".equals(action);
+                String destId = operationDirectory(op, "destination");
+                String parentId = operationDirectory(op, "sourceParent");
+                if (!containsDirectChild(parentId, sourceId, null)) throw new IOException("source_parent_mismatch");
+                if (parentId.equals(destId) && move) throw new IOException("source_and_destination_same");
+                DocumentMetadata meta = documentMetadata(sourceId);
+                if (sourceId.equals(destId) || (DocumentsContract.Document.MIME_TYPE_DIR.equals(meta.mime)
+                        && DocumentsContract.isChildDocument(resolver, source, documentUri(destId))))
+                    throw new IOException("cannot_move_into_self");
+                if (containsDirectChild(destId, null, meta.name)) throw new IOException("destination_exists");
+                int flag = move ? DocumentsContract.Document.FLAG_SUPPORTS_MOVE : DocumentsContract.Document.FLAG_SUPPORTS_COPY;
+                if ((meta.flags & flag) != 0) {
+                    try {
+                        result = move
+                                ? DocumentsContract.moveDocument(resolver, source, documentUri(parentId), documentUri(destId))
+                                : DocumentsContract.copyDocument(resolver, source, documentUri(destId));
+                    } catch (UnsupportedOperationException e) {
+                        // Provider advertises support but does not implement it. Verify original still exists before fallback.
+                        if (!containsDirectChild(parentId, sourceId, null)
+                                || containsDirectChild(destId, null, meta.name))
+                            throw new IOException("operation_state_uncertain");
+                    }
+                    if (result == null && (!containsDirectChild(parentId, sourceId, null)
+                            || containsDirectChild(destId, null, meta.name)))
+                        throw new IOException("operation_state_uncertain");
+                }
+                if (result == null) {
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(meta.mime))
+                        throw new IOException("provider_does_not_support_folder_copy_or_move");
+                    if (move && (meta.flags & DocumentsContract.Document.FLAG_SUPPORTS_DELETE) == 0)
+                        throw new IOException("source_delete_not_supported");
+                    result = copyFileSafely(source, destId, meta);
+                    if (move) {
+                        // Never remove the original until the complete destination has been verified.
+                        if (!running || !canModify()) throw new IOException("copied_but_original_retained_permission_changed");
+                        boolean removed;
+                        try { removed = DocumentsContract.deleteDocument(resolver, source); }
+                        catch (Exception e) { throw new IOException("copied_but_original_delete_failed", e); }
+                        if (!removed) throw new IOException("copied_but_original_delete_failed");
+                    }
+                }
             }
         } else throw new IllegalArgumentException("unsupported_operation");
         JSONObject response = new JSONObject();
         response.put("ok", true);
         if (result != null) response.put("doc", encodeDocId(DocumentsContract.getDocumentId(result)));
         return response;
+    }
+
+    private Uri copyFileSafely(Uri source, String destId, DocumentMetadata meta) throws Exception {
+        String name = safeName(meta.name);
+        if (name == null) throw new IOException("invalid_source_name");
+        if (!running || !canModify()) throw new SecurityException("read_only");
+        if (containsDirectChild(destId, null, name)) throw new IOException("destination_exists");
+        Uri created = DocumentsContract.createDocument(resolver, documentUri(destId),
+                meta.mime == null ? "application/octet-stream" : meta.mime, name);
+        if (created == null) throw new IOException("create_failed");
+        boolean complete = false;
+        long copied = 0;
+        try {
+            try (InputStream in = resolver.openInputStream(source); OutputStream out = resolver.openOutputStream(created, "w")) {
+                if (in == null || out == null) throw new IOException("file_unavailable");
+                byte[] buffer = new byte[128 * 1024];
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    if (!running || !canModify()) throw new SecurityException("share_stopped_or_read_only");
+                    if (n > 0) { out.write(buffer, 0, n); copied += n; }
+                }
+                out.flush();
+            }
+            if (meta.size >= 0 && copied != meta.size) throw new IOException("source_size_changed");
+            DocumentMetadata dest = documentMetadata(DocumentsContract.getDocumentId(created));
+            if (!name.equals(dest.name) || (dest.size >= 0 && dest.size != copied))
+                throw new IOException("destination_verification_failed");
+            // Verify readable destination even when a provider does not publish a size.
+            try (InputStream in = resolver.openInputStream(created)) {
+                if (in == null) throw new IOException("destination_unreadable");
+                if (dest.size < 0) {
+                    long verified = 0; byte[] buffer = new byte[128 * 1024]; int n;
+                    while ((n = in.read(buffer)) != -1) if (n > 0) verified += n;
+                    if (verified != copied) throw new IOException("destination_verification_failed");
+                }
+            }
+            complete = true;
+            return created;
+        } finally {
+            if (!complete) try { DocumentsContract.deleteDocument(resolver, created); } catch (Exception ignored) {}
+        }
     }
 
     private static String safeName(String value) {
