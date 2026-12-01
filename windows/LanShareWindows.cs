@@ -14,7 +14,7 @@ sealed partial class MainForm
     string shareRoot = "";
     volatile bool shareWritable;
     string downloadRoot = "";
-    static readonly HttpClient ShareHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
+    static readonly HttpClient ShareHttp = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
     readonly DeviceTree shareDeviceTree = new() { Dock = DockStyle.Fill, HideSelection = false, BorderStyle = BorderStyle.None, ShowLines = true, ShowPlusMinus = true };
     readonly ListView remoteFiles = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true, HideSelection = false, MultiSelect = false };
     readonly Label remoteTitle = new() { AutoSize = false, Text = "选择左侧设备以浏览共享文件", ForeColor = Color.FromArgb(35, 55, 80) };
@@ -30,6 +30,9 @@ sealed partial class MainForm
     readonly Dictionary<string, string> savedRemoteTokens = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Windows.Forms.Timer deviceRefreshTimer = new() { Interval = 4000 };
     readonly List<RemoteShareItem> remoteItemCache = new();
+    readonly ImageList remoteFileIcons = new() { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(20,20) };
+    int remoteSortColumn = 0;
+    bool remoteSortAscending = true;
     readonly List<Button> remoteWriteButtons = new();
     Button? remoteDownloadButton;
     bool remoteWritable;
@@ -481,11 +484,11 @@ sealed partial class MainForm
         tab.BackColor = Color.FromArgb(246,248,252);
         var root = new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=3, Padding=new Padding(8), Margin=Padding.Empty };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute,58));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,64));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         var top = new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=3, RowCount=1, Margin=Padding.Empty, BackColor=Color.FromArgb(239,244,251) };
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,170));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,190));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,44));
         top.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -496,8 +499,11 @@ sealed partial class MainForm
         remoteRefreshButton.Click += async (_,_)=>{await RefreshShareDevicesAsync();try{await LoadRemoteDirectoryAsync();}catch(Exception e){SetRemoteStatus(e.Message);}};
         foreach(var button in new[]{remoteBackButton,remoteForwardButton,remoteUpButton,remoteRefreshButton})
         {
-            button.AutoSize=false; button.Size=new Size(37,32); button.Margin=new Padding(1,0,1,0);
-            button.Font=new Font("Segoe UI",12); nav.Controls.Add(button);
+            button.AutoSize=false; button.Size=new Size(42,38); button.Margin=new Padding(1,0,1,0);
+            button.Font=new Font("Segoe UI",11);
+            button.Image=ShareToolbarIcon(button == remoteBackButton ? "返回" : button == remoteForwardButton ? "前进" : button == remoteUpButton ? "上一级" : "刷新");
+            button.Text=""; button.ImageAlign=ContentAlignment.MiddleCenter; button.Padding=Padding.Empty;
+            nav.Controls.Add(button);
         }
         top.Controls.Add(nav,0,0);
         var commands=new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, AutoScroll=true, Margin=Padding.Empty, Padding=new Padding(2,4,2,0) };
@@ -511,6 +517,7 @@ sealed partial class MainForm
         AddCommand(commands,"↓ 下载",async()=>await DownloadSelectedRemoteFileAsync());
         AddCommand(commands,"⌕ 搜索",()=>{string? query=PromptText("搜索当前目录","文件名",remoteSearchBox.Text);if(query!=null){remoteSearchBox.Text=query;RenderRemoteItems();}});
         top.Controls.Add(commands,1,0);
+        remoteSettingsButton.Image=ShareToolbarIcon("设置"); remoteSettingsButton.Text=""; remoteSettingsButton.ImageAlign=ContentAlignment.MiddleCenter;
         remoteSettingsButton.AutoSize=false; remoteSettingsButton.Dock=DockStyle.Fill; remoteSettingsButton.Margin=new Padding(3,4,3,4);
         remoteSettingsButton.Click+=(_,_)=>ShowShareSettingsDialog(); top.Controls.Add(remoteSettingsButton,2,0);
         root.Controls.Add(top,0,0);
@@ -542,8 +549,10 @@ sealed partial class MainForm
         };
         left.Controls.Add(shareDeviceTree,0,1);left.SetColumnSpan(shareDeviceTree,2);split.Panel1.Controls.Add(left);
         remoteFiles.BackColor=Color.White;remoteFiles.ForeColor=Color.FromArgb(35,48,65);remoteFiles.BorderStyle=BorderStyle.None;remoteFiles.Font=new Font("Microsoft YaHei UI",9);
-        remoteFiles.HeaderStyle=ColumnHeaderStyle.Nonclickable;remoteFiles.Margin=Padding.Empty;
-        remoteFiles.Columns.Clear();remoteFiles.Columns.Add("名称",360);remoteFiles.Columns.Add("修改日期",170);remoteFiles.Columns.Add("类型",130);remoteFiles.Columns.Add("大小",100);
+        remoteFiles.HeaderStyle=ColumnHeaderStyle.Clickable;remoteFiles.Margin=Padding.Empty;
+        remoteFiles.SmallImageList=remoteFileIcons;
+        remoteFiles.ColumnClick+=(_,e)=>{if(remoteSortColumn==e.Column)remoteSortAscending=!remoteSortAscending;else{remoteSortColumn=e.Column;remoteSortAscending=true;}RenderRemoteItems();};
+        remoteFiles.Columns.Clear();remoteFiles.Columns.Add("名称",360);remoteFiles.Columns.Add("修改日期",170);remoteFiles.Columns.Add("类型",130);remoteFiles.Columns.Add("大小",100); UpdateSortHeaders();
         void FitColumns(){
             int available=Math.Max(0,remoteFiles.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-4);if(available<300)return;
             int date=Math.Max(145,(int)(available*.23)),type=Math.Max(85,(int)(available*.16)),size=Math.Max(78,(int)(available*.12));
@@ -558,7 +567,7 @@ sealed partial class MainForm
 
     void AddCommand(FlowLayoutPanel panel, string caption, Func<Task> action)
     {
-        var button = new Button { Text = caption, AutoSize = false, Width = caption.Contains("重命名") ? 87 : 72, Height = 32, Margin = new Padding(2, 0, 2, 0), Font = new Font("Microsoft YaHei UI", 9) };
+        var button = CreateShareCommand(caption);
         button.Click += async (_, _) => await action();
         panel.Controls.Add(button);
         if (caption.Contains("下载")) remoteDownloadButton = button;
@@ -567,7 +576,7 @@ sealed partial class MainForm
 
     void AddCommand(FlowLayoutPanel panel, string caption, Action action)
     {
-        var button = new Button { Text = caption, AutoSize = false, Width = caption.Contains("重命名") ? 87 : 72, Height = 32, Margin = new Padding(2, 0, 2, 0), Font = new Font("Microsoft YaHei UI", 9) };
+        var button = CreateShareCommand(caption);
         button.Click += (_, _) => action();
         panel.Controls.Add(button);
         if (caption.Contains("下载")) remoteDownloadButton = button;
@@ -811,29 +820,129 @@ sealed partial class MainForm
 
     }
 
+    static readonly string[] ShareColumnNames={"名称","修改日期","类型","大小"};
+    void UpdateSortHeaders()
+    {
+        for(int i=0;i<remoteFiles.Columns.Count;i++)
+            remoteFiles.Columns[i].Text=ShareColumnNames[i]+(i==remoteSortColumn?(remoteSortAscending?" ↑":" ↓"):"");
+    }
+
+    static string RemoteType(RemoteShareItem item)
+    {
+        if(item.IsDirectory)return "文件夹";
+        string ext=Path.GetExtension(item.Name).TrimStart('.').ToUpperInvariant();
+        return ext.Length==0?"文件":ext+" 文件";
+    }
+
+    static int CompareRemoteName(string left,string right)
+    {
+        return StrCmpLogicalW(left,right);
+    }
+
+    [System.Runtime.InteropServices.DllImport("shlwapi.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+    static extern int StrCmpLogicalW(string x,string y);
+
     void RenderRemoteItems()
     {
-        string query = remoteSearchBox.Text.Trim();
+        string query=remoteSearchBox.Text.Trim();
+        string? selected=remoteFiles.SelectedItems.Count>0 && remoteFiles.SelectedItems[0].Tag is RemoteShareItem current?current.Path:null;
+        var items=remoteItemCache.Where(item=>query.Length==0||item.Name.Contains(query,StringComparison.OrdinalIgnoreCase)).ToList();
+        items.Sort((a,b)=>{
+            if(a.IsDirectory!=b.IsDirectory)return a.IsDirectory?-1:1;
+            int c=remoteSortColumn switch {
+                1=>a.LastModified.CompareTo(b.LastModified),
+                2=>CompareRemoteName(RemoteType(a),RemoteType(b)),
+                3=>a.Size.CompareTo(b.Size),
+                _=>CompareRemoteName(a.Name,b.Name)
+            };
+            if(c==0)c=CompareRemoteName(a.Name,b.Name);
+            if(c==0)c=StringComparer.Ordinal.Compare(a.Path,b.Path);
+            return remoteSortAscending?Math.Sign(c):-Math.Sign(c);
+        });
         remoteFiles.BeginUpdate();
-        remoteFiles.Items.Clear();
-        foreach (var item in remoteItemCache)
-        {
-            if (query.Length > 0 && !item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
-            var row = new ListViewItem(item.Name) { Tag = item };
-            row.SubItems.Add(item.LastModified > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(item.LastModified).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—");
-            row.SubItems.Add(item.IsDirectory ? "文件夹" : Path.GetExtension(item.Name).TrimStart('.').ToUpperInvariant() + " 文件");
-            row.SubItems.Add(item.IsDirectory ? "—" : FormatSize(item.Size));
-            remoteFiles.Items.Add(row);
-        }
-        remoteFiles.EndUpdate();
+        try {
+            remoteFiles.Items.Clear();
+            UpdateSortHeaders();
+            foreach(var item in items){
+                var row=new ListViewItem(item.Name){Tag=item,ImageKey=RemoteIconKey(item)};
+                row.SubItems.Add(item.LastModified>0?DateTimeOffset.FromUnixTimeMilliseconds(item.LastModified).ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"—");
+                row.SubItems.Add(RemoteType(item));
+                row.SubItems.Add(item.IsDirectory?"—":FormatSize(item.Size));
+                remoteFiles.Items.Add(row);
+                if(item.Path==selected)row.Selected=true;
+            }
+        } finally {remoteFiles.EndUpdate();}
         UpdateRemoteCommandState();
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential,CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    struct ShareShellFileInfo {
+        public IntPtr Icon;
+        public int IconIndex;
+        public uint Attributes;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=260)] public string DisplayName;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=80)] public string TypeName;
+    }
+    [System.Runtime.InteropServices.DllImport("shell32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,EntryPoint="SHGetFileInfoW")]
+    static extern IntPtr ShareShellGetFileInfo(string path,uint attrs,ref ShareShellFileInfo info,uint size,uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr icon);
+
+    string RemoteIconKey(RemoteShareItem item)
+    {
+        string ext=item.IsDirectory?"":Path.GetExtension(item.Name).ToLowerInvariant();
+        string key=item.IsDirectory?"folder":ext.Length==0?"generic":ext;
+        if(remoteFileIcons.Images.ContainsKey(key))return key;
+        string sample=item.IsDirectory?"Folder":"file"+ext;
+        if(ext.Length>24||ext.Any(ch=>!char.IsLetterOrDigit(ch)&&ch!='.'))sample="file";
+        var info=new ShareShellFileInfo();
+        try {
+            // Query associated icon using a synthetic name and file attributes; never open remote files.
+            ShareShellGetFileInfo(sample,item.IsDirectory?0x10u:0x80u,ref info,(uint)System.Runtime.InteropServices.Marshal.SizeOf<ShareShellFileInfo>(),0x111u);
+            if(info.Icon!=IntPtr.Zero){
+                using var icon=(Icon)Icon.FromHandle(info.Icon).Clone();
+                remoteFileIcons.Images.Add(key,icon);
+            } else remoteFileIcons.Images.Add(key,SystemIcons.Application);
+        } catch {remoteFileIcons.Images.Add(key,SystemIcons.Application);}
+        finally {if(info.Icon!=IntPtr.Zero)DestroyIcon(info.Icon);}
+        return key;
+    }
+
+    Button CreateShareCommand(string caption)
+    {
+        string label=caption.Substring(caption.IndexOf(' ')+1);
+        var button=new Button {Text=label,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,MinimumSize=new Size(80,38),Padding=new Padding(7,0,7,0),Margin=new Padding(3,0,3,0),Font=new Font("Microsoft YaHei UI",9),Image=ShareToolbarIcon(label),TextImageRelation=TextImageRelation.ImageBeforeText,ImageAlign=ContentAlignment.MiddleLeft,TextAlign=ContentAlignment.MiddleCenter};
+        return button;
+    }
+
+    static Bitmap ShareToolbarIcon(string name)
+    {
+        var bmp=new Bitmap(20,20);
+        using var g=Graphics.FromImage(bmp);
+        g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var p=new Pen(Color.FromArgb(45,68,90),1.6f){StartCap=System.Drawing.Drawing2D.LineCap.Round,EndCap=System.Drawing.Drawing2D.LineCap.Round,LineJoin=System.Drawing.Drawing2D.LineJoin.Round};
+        void L(int x,int y,int xx,int yy)=>g.DrawLine(p,x,y,xx,yy);
+        switch(name){
+            case "新建":L(3,10,17,10);L(10,3,10,17);break;
+            case "剪切":g.DrawEllipse(p,2,2,5,5);g.DrawEllipse(p,2,13,5,5);L(6,6,17,17);L(6,14,17,3);break;
+            case "复制":g.DrawRectangle(p,2,2,11,11);g.FillRectangle(Brushes.White,6,6,12,12);g.DrawRectangle(p,6,6,11,11);break;
+            case "粘贴":g.DrawRectangle(p,4,4,12,14);g.FillRectangle(Brushes.White,7,2,6,5);g.DrawRectangle(p,7,2,6,5);break;
+            case "重命名":g.DrawPolygon(p,new[]{new Point(3,13),new Point(14,2),new Point(18,6),new Point(7,17),new Point(2,18)});break;
+            case "删除":L(2,5,18,5);L(7,2,13,2);g.DrawRectangle(p,5,5,10,13);L(8,8,8,15);L(12,8,12,15);break;
+            case "导入":case "上一级":L(10,16,10,3);L(5,8,10,3);L(10,3,15,8);if(name=="导入")L(3,18,17,18);break;
+            case "下载":L(10,2,10,14);L(5,9,10,14);L(10,14,15,9);L(3,18,17,18);break;
+            case "搜索":g.DrawEllipse(p,2,2,11,11);L(12,12,18,18);break;
+            case "返回":L(17,10,3,10);L(3,10,9,4);L(3,10,9,16);break;
+            case "前进":L(3,10,17,10);L(17,10,11,4);L(17,10,11,16);break;
+            case "刷新":g.DrawArc(p,3,3,14,14,-35,300);L(17,2,17,8);L(17,8,11,8);break;
+            case "设置":g.DrawEllipse(p,4,4,12,12);g.DrawEllipse(p,8,8,4,4);for(int i=0;i<8;i++){double t=i*Math.PI/4;L((int)(10+6*Math.Cos(t)),(int)(10+6*Math.Sin(t)),(int)(10+9*Math.Cos(t)),(int)(10+9*Math.Sin(t)));}break;
+        }
+        return bmp;
     }
 
     async Task LoadRemoteDirectoryAsync()
     {
         if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
-        SetRemoteStatus("");
-        remoteFiles.Items.Clear();
         using (var info = await RemoteJsonAsync("/share/info"))
         {
             if (!info.RootElement.TryGetProperty("ready", out var ready) || !ready.GetBoolean())
@@ -1027,8 +1136,7 @@ sealed partial class MainForm
             body["destination"] = remotePath;
         }
         else { body["path"] = clipboardItem.Path; body["destination"] = remotePath; }
-        await SendRemoteOperationAsync(body, clipboardOperation == "move" ? "已移动" : "已复制");
-        if (clipboardOperation == "move") { clipboardItem = null; clipboardOperation = ""; }
+        if (await SendRemoteOperationAsync(body, clipboardOperation == "move" ? "已移动" : "已复制") && clipboardOperation == "move") { clipboardItem = null; clipboardOperation = ""; }
     }
 
     async Task RenameRemoteItemAsync()
@@ -1050,20 +1158,27 @@ sealed partial class MainForm
         await SendRemoteOperationAsync(body, "已删除");
     }
 
-    async Task SendRemoteOperationAsync(Dictionary<string, object?> body, string success)
+    async Task<bool> SendRemoteOperationAsync(Dictionary<string, object?> body, string success)
     {
-        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return;
+        if (selectedRemoteDevice == null || string.IsNullOrEmpty(remoteToken)) return false;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{selectedRemoteDevice.Address}:{selectedRemoteDevice.Port}/share/ops");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", remoteToken);
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             using var response = await ShareHttp.SendAsync(request);
-            response.EnsureSuccessStatusCode();
+            string payload=await response.Content.ReadAsStringAsync();
+            if(!response.IsSuccessStatusCode) {
+                string detail=response.ReasonPhrase??"";
+                try { using var err=JsonDocument.Parse(payload); if(err.RootElement.TryGetProperty("error",out var e))detail=e.GetString()??detail; } catch {}
+                throw new IOException($"HTTP {(int)response.StatusCode} · {detail}");
+            }
+            using(var result=JsonDocument.Parse(payload))if(!result.RootElement.TryGetProperty("ok",out var ok)||ok.ValueKind!=JsonValueKind.True)throw new IOException("对方未确认操作成功");
             SetRemoteStatus(success);
-            await LoadRemoteDirectoryAsync();
+            try {await LoadRemoteDirectoryAsync();} catch(Exception e){SetRemoteStatus(success+"，刷新失败："+e.Message);}
+            return true;
         }
-        catch (Exception e) { SetRemoteStatus("操作失败：" + e.Message); }
+        catch (Exception e) { SetRemoteStatus("操作失败：" + e.Message); return false; }
     }
 
     async Task ChooseAndUploadFilesAsync()
