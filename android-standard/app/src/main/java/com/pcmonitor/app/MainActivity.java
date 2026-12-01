@@ -42,7 +42,10 @@ public class MainActivity extends Activity {
  static final String[] ORIENTATION_NAMES={"跟随系统","固定竖屏","固定横屏"};
  boolean layoutRefreshQueued=false;
  ScrollView scroll;
- AmbientPages ambient; LanSharePanel sharePage; int page=0,pageTransitionGeneration=0; float swipeX,swipeY; boolean swiping=false,swipeTracking=false;
+ AmbientPages ambient,wallAmbient; LanSharePanel sharePage; FrameLayout pager; LinearLayout monitorPage;
+ View[] pages; int page=0,pageTransitionGeneration=0,dragTarget=-1,dragDirection=0;
+ float swipeX,swipeY,dragOffset; boolean swiping=false,swipeTracking=false,activityResumed=false;
+ android.animation.ValueAnimator pageAnimator; android.view.VelocityTracker swipeVelocity;
  Set<String> selected=new HashSet<>();
  LinearLayout root, cards, top; TextView status; Gear gear;
  android.content.SharedPreferences prefs;
@@ -58,15 +61,23 @@ public class MainActivity extends Activity {
  updateRootPadding(null);
  root.setOnApplyWindowInsetsListener((v,i)->{updateRootPadding(i);return i;});
  setContentView(root);
+ pager=new FrameLayout(this);pager.setClipChildren(true);pager.setClipToPadding(true);root.addView(pager,new LinearLayout.LayoutParams(-1,0,1));
+ monitorPage=new LinearLayout(this);monitorPage.setOrientation(1);monitorPage.setBackgroundColor(0xff10151d);pager.addView(monitorPage,new FrameLayout.LayoutParams(-1,-1));
  top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
  status=label("尚未连接电脑",cover?10:12,0xffa7b9cb);status.setSingleLine(true);status.setEllipsize(android.text.TextUtils.TruncateAt.END);status.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("连接状态").setMessage(status.getText()).setPositiveButton("确定",null).show());
  top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
- gear=new Gear(this);gear.setContentDescription("设置");gear.setOnClickListener(v->menu());top.addView(gear,new LinearLayout.LayoutParams(dp(44),dp(cover?40:44)));root.addView(top);
- scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);cards=new LinearLayout(this);cards.setOrientation(1);scroll.addView(cards);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+ gear=new Gear(this);gear.setContentDescription("设置");gear.setOnClickListener(v->menu());top.addView(gear,new LinearLayout.LayoutParams(dp(44),dp(cover?40:44)));monitorPage.addView(top);
+ scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);cards=new LinearLayout(this);cards.setOrientation(1);scroll.addView(cards);monitorPage.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
  root.addOnLayoutChangeListener((v,l,t,r,bot,ol,ot,orr,ob)->scheduleLayoutRefresh());
  scroll.addOnLayoutChangeListener((v,l,t,r,bot,ol,ot,orr,ob)->scheduleLayoutRefresh());
- ambient=new AmbientPages(this); root.addView(ambient.frame,new LinearLayout.LayoutParams(-1,0,1)); ambient.frame.setVisibility(View.GONE);
- sharePage=new LanSharePanel(this,cover); root.addView(sharePage,new LinearLayout.LayoutParams(-1,0,1)); sharePage.setVisibility(View.GONE);
+ ambient=new AmbientPages(this);wallAmbient=new AmbientPages(this);
+ ambient.show(1);wallAmbient.show(2);
+ pager.addView(ambient.frame,new FrameLayout.LayoutParams(-1,-1));pager.addView(wallAmbient.frame,new FrameLayout.LayoutParams(-1,-1));
+ sharePage=new LanSharePanel(this,cover);pager.addView(sharePage,new FrameLayout.LayoutParams(-1,-1));
+ pages=cover?new View[]{monitorPage,ambient.frame,wallAmbient.frame,sharePage}:new View[]{monitorPage,ambient.frame,wallAmbient.frame};
+ sharePage.setVisibility(View.GONE);
+ pager.addOnLayoutChangeListener((v,l,t,rr,bb,ol,ot,orr,ob)->{if(rr-l!=orr-ol||bb-t!=ob-ot){cancelPageAnimation();settlePages();}});
+ settlePages();
  updateHeader(); render(); applyOrientation(); root.requestApplyInsets();
  if(token.isEmpty()&&!cover)connection();}
  int orientationMode(){int mode=prefs.getInt(ORIENTATION_KEY,0);return mode>=0&&mode<ORIENTATION_NAMES.length?mode:0;}
@@ -103,84 +114,143 @@ public class MainActivity extends Activity {
   }
  }
  @Override public void onWindowFocusChanged(boolean hasFocus){super.onWindowFocusChanged(hasFocus);if(hasFocus)applySystemBars();}
- @Override protected void onResume(){super.onResume();applySystemBars();if(ambient!=null&&(page==1||page==2))ambient.resume();if(sharePage!=null&&page==3)sharePage.resume();}
- @Override protected void onPause(){if(ambient!=null)ambient.pause();if(sharePage!=null)sharePage.pause();super.onPause();}
- @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);if(root!=null){updateHeader();applySystemBars();updateRootPadding(root.getRootWindowInsets());root.requestApplyInsets();scheduleLayoutRefresh();if(ambient!=null)ambient.resize();}}
+ @Override protected void onResume(){super.onResume();activityResumed=true;applySystemBars();if(pages!=null)settlePages();}
+ @Override protected void onPause(){activityResumed=false;cancelPageAnimation();if(pages!=null)settlePages();if(ambient!=null)ambient.pause();if(wallAmbient!=null)wallAmbient.pause();if(sharePage!=null)sharePage.pause();super.onPause();}
+ @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);if(root!=null){updateHeader();applySystemBars();updateRootPadding(root.getRootWindowInsets());root.requestApplyInsets();scheduleLayoutRefresh();if(ambient!=null)ambient.resize();if(wallAmbient!=null)wallAmbient.resize();}}
  void menu(){String[] menuItems=cover?new String[]{"连接电脑","选择监控项目","显示模式 · "+(simpleMode?"简洁":"详细"),"屏幕方向 · "+ORIENTATION_NAMES[orientationMode()],"恢复推荐项目","波动图 · "+(showTrends?"开启":"关闭"),"时钟与天气设置","动态壁纸设置","切换页面","简洁模式传感器绑定诊断","使用说明","局域网文件共享"}:new String[]{"连接电脑","选择监控项目","显示模式 · "+(simpleMode?"简洁":"详细"),"屏幕方向 · "+ORIENTATION_NAMES[orientationMode()],"恢复推荐项目","波动图 · "+(showTrends?"开启":"关闭"),"时钟与天气设置","动态壁纸设置","切换页面","简洁模式传感器绑定诊断","使用说明"};new AlertDialog.Builder(this).setTitle(cover?"PC Monitor · Z Flip5 外屏版":"PC Monitor · 主屏版").setItems(menuItems,(d,w)->{
  if(w==0)connection();else if(w==1)settings();else if(w==2)displayModeDialog();else if(w==3)orientationDialog();else if(w==4){if(catalog.isEmpty()){status.setText("请先连接电脑");return;}new AlertDialog.Builder(this).setMessage("将当前选择替换为推荐监控项目？").setPositiveButton("恢复",(a,b)->{selectRecommended();render();}).setNegativeButton("取消",null).show();}
  else if(w==5){showTrends=!showTrends;prefs.edit().putBoolean("show_trends",showTrends).apply();render();}
- else if(w==6)ambient.clockSettings();else if(w==7)ambient.backgroundSettings(2);else if(w==8){String[] pages=cover?new String[]{"硬件监控","时间日期天气","动态壁纸","局域网文件共享"}:new String[]{"硬件监控","时间日期天气","动态壁纸"};new AlertDialog.Builder(this).setTitle("切换页面").setItems(pages,(a,b)->showPage(b)).show();}else if(w==9)bindingDiagnostics();
+ else if(w==6)ambient.clockSettings();else if(w==7)wallAmbient.backgroundSettings(2);else if(w==8){String[] pages=cover?new String[]{"硬件监控","时间日期天气","动态壁纸","局域网文件共享"}:new String[]{"硬件监控","时间日期天气","动态壁纸"};new AlertDialog.Builder(this).setTitle("切换页面").setItems(pages,(a,b)->showPage(b)).show();}else if(w==9)bindingDiagnostics();
  else if(w==10)new AlertDialog.Builder(this).setTitle("PC Monitor 2.1.4").setMessage("显示模式可在简洁和详细之间切换。简洁模式固定显示 CPU、独立显卡 GPU、RAM 三栏；CPU 温度绑定 HWiNFO DTS 分类中的 CPU 封装读数；CPU 功耗仅匹配 CPU Package Power，GPU 功耗仅匹配整卡 Total Board Power / Board Power，不以核心或 ASIC 功耗代替；GPU 显存使用量绑定 GPU D3D 专用显存。RAM 温度显示为 °C。简洁模式十个监控项目标题及读数已放大，并使用自动缩放避免重叠。核显不会出现在 GPU 栏或详细监控列表中。右划：硬件监控 → 时间天气 → 动态壁纸"+(cover?" → 局域网文件共享":"")+" → 硬件监控；左划反向。两个背景可独立设置。外屏版默认简洁模式，按显示安全区域适配 720×748 级别窄屏三栏布局。").setPositiveButton("确定",null).show();
  else if(w==11&&cover)showPage(3);
  }).show();}
 void displayModeDialog(){String[] options={"简洁模式（CPU / 独显 GPU / RAM 三栏）","详细模式（可选择全部传感器）"};new AlertDialog.Builder(this).setTitle("硬件监控显示模式").setSingleChoiceItems(options,simpleMode?0:1,(d,w)->{boolean next=w==0;if(simpleMode!=next){simpleMode=next;prefs.edit().putBoolean(DISPLAY_MODE_KEY,simpleMode).apply();render();}d.dismiss();}).setNegativeButton("取消",null).show();}
 
- View[] pageViews(int value){
-  if(value==0)return new View[]{top,scroll};
-  if(value==3&&sharePage!=null)return new View[]{sharePage};
-  return new View[]{ambient.frame};
+ int pageWidth(){return Math.max(1,pager.getWidth());}
+ AmbientPages ambientFor(int p){return p==1?ambient:p==2?wallAmbient:null;}
+ void preparePage(int p){
+  View v=pages[p];v.setVisibility(View.VISIBLE);
+  v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+  AmbientPages media=ambientFor(p);
+  if(media!=null&&activityResumed)media.resume();
  }
- void showPage(int next){
-  int maxPage=cover?3:2;
-  if(next<0||next>maxPage||ambient==null)return;
-  if(next==page){if(next==1||next==2)ambient.show(next);return;}
-  int previous=page, direction=next>previous?1:-1, transition=++pageTransitionGeneration;
-  View[] oldViews=pageViews(previous), newViews=pageViews(next);
-  page=next;
-  ui.removeCallbacks(tick);
-  if(page==0&&active)ui.post(tick);
-  if(page==1||page==2)ambient.show(page);
-  if(sharePage!=null&&page==3)sharePage.resume();
-  if(previous==3&&sharePage!=null)sharePage.pause();
-
-  for(View v:newViews){
-   v.animate().cancel();
-   v.setVisibility(View.VISIBLE);
-   v.setAlpha(0f);
-   v.setTranslationX(direction*dp(24));
-   v.bringToFront();
-  }
-  if(page==0){scroll.bringToFront();top.bringToFront();}
-  if(page==1||page==2)ambient.frame.bringToFront();
-  if(page==3&&sharePage!=null)sharePage.bringToFront();
-
-  for(View v:oldViews){
-   boolean shared=false;
-   for(View n:newViews)if(v==n){shared=true;break;}
-   if(shared){
-    v.animate().cancel();
-    v.setAlpha(.82f);
-    v.animate().alpha(1f).translationX(0).setDuration(170).start();
-   }else{
-    v.animate().cancel();
-    v.animate().alpha(0f).translationX(-direction*dp(24)).setDuration(180).withEndAction(()->{
-     if(transition==pageTransitionGeneration&&page!=previous&&v.getParent()!=null){v.setVisibility(View.GONE);v.setAlpha(1f);v.setTranslationX(0);if(previous==1||previous==2)ambient.pause();}
-    }).start();
+ void settlePages(){
+  if(pages==null)return;
+  int width=pageWidth();
+  for(int i=0;i<pages.length;i++){
+   View v=pages[i];v.animate().cancel();v.setAlpha(1f);
+   boolean current=i==page;
+   AmbientPages media=ambientFor(i);
+   if(current){v.setVisibility(View.VISIBLE);v.setTranslationX(0);v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);if(media!=null&&activityResumed)media.resume();}
+   else {
+    // Keep independent ambient views attached outside the clipped viewport: cached images and paused texture frames survive swipes.
+    v.setTranslationX(width+1f);v.setVisibility(media!=null?View.VISIBLE:View.GONE);
+    v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    if(media!=null)media.deactivate();
    }
   }
-  for(View v:newViews){
-   boolean shared=false;
-   for(View o:oldViews)if(v==o){shared=true;break;}
-   if(!shared)v.animate().alpha(1f).translationX(0).setDuration(210).start();
-  }
-  applySystemBars();root.requestApplyInsets();
+  pages[page].bringToFront();
+  if(page==3&&activityResumed)sharePage.resume();else sharePage.pause();
+  ui.removeCallbacks(tick);if(page==0&&active&&activityResumed)ui.post(tick);
   if(page==0){updateHeader();scheduleLayoutRefresh();}
+  dragTarget=-1;dragDirection=0;dragOffset=0;
  }
- @Override public boolean dispatchTouchEvent(android.view.MotionEvent e){
+ void cancelPageAnimation(){
+  pageTransitionGeneration++;
+  if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}
+  swiping=false;swipeTracking=false;
+  if(swipeVelocity!=null){swipeVelocity.recycle();swipeVelocity=null;}
+ }
+ void beginDrag(int target,int direction){
+  if(dragTarget>=0&&dragTarget!=target){
+   AmbientPages old=ambientFor(dragTarget);if(old!=null)old.deactivate();
+   pages[dragTarget].setTranslationX(pageWidth()+1f);pages[dragTarget].setVisibility(old!=null?View.VISIBLE:View.GONE);
+  }
+  dragTarget=target;dragDirection=direction;
+  preparePage(target);
+  pages[target].setTranslationX(-direction*pageWidth());
+  pages[page].bringToFront();
+ }
+ void drawDrag(float offset){
+  dragOffset=offset;
+  pages[page].setTranslationX(offset);
+  if(dragTarget>=0)pages[dragTarget].setTranslationX(offset-dragDirection*pageWidth());
+ }
+ void finishDrag(boolean commit,float velocity){
+  if(dragTarget<0){settlePages();return;}
+  int target=dragTarget,gen=++pageTransitionGeneration;
+  float end=commit?dragDirection*pageWidth():0f;
+  float distance=Math.abs(end-dragOffset);
+  long duration=(long)Math.max(100,Math.min(280,Math.abs(velocity)>200?distance/Math.abs(velocity)*1000:220*distance/pageWidth()+70));
+  android.animation.ValueAnimator anim=android.animation.ValueAnimator.ofFloat(dragOffset,end);
+  pageAnimator=anim;anim.setDuration(duration);
+  anim.setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f));
+  anim.addUpdateListener(v->{if(gen==pageTransitionGeneration)drawDrag((Float)v.getAnimatedValue());});
+  anim.addListener(new android.animation.AnimatorListenerAdapter(){
+   @Override public void onAnimationEnd(android.animation.Animator animation){
+    if(gen!=pageTransitionGeneration)return;
+    pageAnimator=null;if(commit)page=target;
+    settlePages();applySystemBars();root.requestApplyInsets();
+   }
+  });anim.start();
+ }
+ void showPage(int next){
+  if(pages==null||next<0||next>=pages.length)return;
+  cancelPageAnimation();settlePages();
+  if(next==page){AmbientPages m=ambientFor(next);if(m!=null&&activityResumed)m.resume();return;}
+  // Preserve the existing right-swipe advances / left-swipe goes back convention and wraparound.
+  int direction=next==(page+1)%pages.length?1:next==(page+pages.length-1)%pages.length?-1:next>page?1:-1;
+  beginDrag(next,direction);drawDrag(0);finishDrag(true,0);
+ }
+ @Override public boolean dispatchTouchEvent(MotionEvent e){
+  if(pages==null)return super.dispatchTouchEvent(e);
   int action=e.getActionMasked();
-  if(action==MotionEvent.ACTION_DOWN){swipeX=e.getX();swipeY=e.getY();swiping=false;swipeTracking=true;}
-  else if(action==MotionEvent.ACTION_POINTER_DOWN){swipeTracking=false;}
-  else if(action==MotionEvent.ACTION_MOVE&&swipeTracking&&!swiping){float dx=e.getX()-swipeX,dy=e.getY()-swipeY;if(Math.abs(dy)>dp(18)&&Math.abs(dy)>Math.abs(dx)*1.2f)swipeTracking=false;else if(Math.abs(dx)>dp(45)&&Math.abs(dx)>Math.abs(dy)*1.6f){MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();swiping=true;return true;}}
-  if(swiping){if(action==MotionEvent.ACTION_UP){float dx=e.getX()-swipeX,dy=e.getY()-swipeY;if(swipeTracking&&Math.abs(dx)>dp(55)&&Math.abs(dx)>Math.abs(dy)*1.3f){int pageCount=cover?4:3;showPage((page+(dx>0?1:pageCount-1))%pageCount);}swiping=false;swipeTracking=false;}else if(action==MotionEvent.ACTION_CANCEL){swiping=false;swipeTracking=false;}return true;}
-  if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)swipeTracking=false;
+  if(action==MotionEvent.ACTION_DOWN){
+   if(pageAnimator!=null){cancelPageAnimation();settlePages();}
+   swipeX=e.getX();swipeY=e.getY();swiping=false;swipeTracking=true;
+   if(swipeVelocity!=null)swipeVelocity.recycle();swipeVelocity=VelocityTracker.obtain();
+  }
+  if(swipeVelocity!=null)swipeVelocity.addMovement(e);
+  if(action==MotionEvent.ACTION_POINTER_DOWN){
+   swipeTracking=false;if(swiping){swiping=false;finishDrag(false,0);return true;}
+  }
+  if(action==MotionEvent.ACTION_MOVE&&swipeTracking){
+   float dx=e.getX()-swipeX,dy=e.getY()-swipeY;
+   if(!swiping){
+    int slop=ViewConfiguration.get(this).getScaledTouchSlop();
+    if(Math.abs(dy)>slop&&Math.abs(dy)>Math.abs(dx)*1.2f)swipeTracking=false;
+    else if(Math.abs(dx)>slop&&Math.abs(dx)>Math.abs(dy)*1.3f){
+     MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();
+     swiping=true;
+    }
+   }
+   if(swiping){
+    int direction=dx>=0?1:-1;
+    int target=(page+(direction>0?1:pages.length-1))%pages.length;
+    if(dragTarget!=target)beginDrag(target,direction);
+    drawDrag(Math.max(-pageWidth(),Math.min(pageWidth(),dx)));
+    return true;
+   }
+  }
+  if(swiping){
+   if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+    float speed=0;
+    if(swipeVelocity!=null){swipeVelocity.computeCurrentVelocity(1000);speed=swipeVelocity.getXVelocity();swipeVelocity.recycle();swipeVelocity=null;}
+    boolean commit=action==MotionEvent.ACTION_UP&&swipeTracking&&(Math.abs(dragOffset)>=pageWidth()*.28f||(Math.abs(dragOffset)>dp(16)&&speed*dragDirection>dp(500)));
+    swiping=false;swipeTracking=false;finishDrag(commit,speed);
+   }
+   return true;
+  }
+  if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){swipeTracking=false;if(swipeVelocity!=null){swipeVelocity.recycle();swipeVelocity=null;}}
   return super.dispatchTouchEvent(e);
  }
- @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(sharePage!=null)sharePage.onActivityResult(request,result,data);if(ambient!=null)ambient.result(request,result,data);}
+
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(sharePage!=null)sharePage.onActivityResult(request,result,data);if(request==AmbientPages.PICK_CLOCK&&ambient!=null)ambient.result(request,result,data);else if(request==AmbientPages.PICK_WALL&&wallAmbient!=null)wallAmbient.result(request,result,data);}
  @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(sharePage!=null)sharePage.onRequestPermissionsResult(request,permissions,results);}
  class Gear extends View {final Paint p=new Paint(3);Gear(Context c){super(c);setClickable(true);setFocusable(true);} @Override protected void onDraw(Canvas c){super.onDraw(c);c.save();c.translate(getWidth()/2f,getHeight()/2f);if(landscapeLayout())c.scale(.84f,.84f);p.setColor(0xffb9c9d9);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));c.drawCircle(0,0,dp(9),p);c.drawCircle(0,0,dp(3),p);p.setStrokeCap(Paint.Cap.ROUND);for(int k=0;k<8;k++){c.drawLine(0,-dp(9),0,-dp(12),p);c.rotate(45);}c.restore();}}
  @Override protected void onStart(){super.onStart();active=true;ui.removeCallbacks(tick);if(page==0)ui.post(tick);}
  @Override protected void onStop(){active=false;ui.removeCallbacks(tick);super.onStop();}
- @Override protected void onDestroy(){active=false;if(ambient!=null)ambient.destroy();if(sharePage!=null)sharePage.destroy();ui.removeCallbacksAndMessages(null);io.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){active=false;cancelPageAnimation();if(ambient!=null)ambient.destroy();if(wallAmbient!=null)wallAmbient.destroy();if(sharePage!=null)sharePage.destroy();ui.removeCallbacksAndMessages(null);io.shutdownNow();super.onDestroy();}
  void connection(){String[] options={"自动搜索电脑","手动输入电脑 IP","断开连接"};new AlertDialog.Builder(this).setTitle("连接 Windows 电脑").setItems(options,(d,w)->{if(w==0)discover();else if(w==1)pairDialog(host);else disconnect();}).show();}
  void disconnect(){generation++;token="";host="";prefs.edit().remove("token").remove("host").apply();catalog.clear();history.clear();dataValid=false;render();status.setText("已断开连接");}
  void discover(){if(busy){status.setText("正在通信，请稍后重试");return;}busy=true;status.setText("正在搜索局域网电脑…");int g=generation;io.execute(()->{LinkedHashMap<String,String> found=new LinkedHashMap<>();try(DatagramSocket s=new DatagramSocket()){s.setBroadcast(true);s.setSoTimeout(300);byte[] bytes="PCMONITOR_DISCOVER_V1".getBytes(StandardCharsets.UTF_8);Set<InetAddress> targets=new HashSet<>();targets.add(InetAddress.getByName("255.255.255.255"));Enumeration<NetworkInterface> all=NetworkInterface.getNetworkInterfaces();while(all.hasMoreElements()){for(InterfaceAddress a:all.nextElement().getInterfaceAddresses())if(a.getBroadcast()!=null)targets.add(a.getBroadcast());}for(InetAddress a:targets)try{s.send(new DatagramPacket(bytes,bytes.length,a,8766));}catch(Exception ignored){}long until=SystemClock.elapsedRealtime()+2500;while(SystemClock.elapsedRealtime()<until){try{byte[] buf=new byte[2048];DatagramPacket p=new DatagramPacket(buf,buf.length);s.receive(p);JSONObject j=new JSONObject(new String(p.getData(),0,p.getLength(),StandardCharsets.UTF_8));if(j.optString("service").equals("PCMONITOR_V1"))found.put(p.getAddress().getHostAddress(),j.optString("name","PC"));}catch(SocketTimeoutException ignored){}catch(JSONException ignored){}}}catch(Exception ignored){}ui.post(()->{busy=false;if(g!=generation||isFinishing()||isDestroyed())return;status.setText(found.isEmpty()?"未发现电脑，请检查防火墙或输入 IP":"发现 "+found.size()+" 台电脑");if(found.isEmpty()){pairDialog(host);return;}String[] ips=found.keySet().toArray(new String[0]);String[] names=new String[ips.length];for(int i=0;i<ips.length;i++)names[i]=found.get(ips[i])+"  "+ips[i];new AlertDialog.Builder(this).setTitle("选择电脑").setItems(names,(d,w)->pairDialog(ips[w])).setNegativeButton("取消",null).show();});});}
