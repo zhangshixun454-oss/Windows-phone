@@ -481,7 +481,7 @@ sealed partial class MainForm
         tab.BackColor = Color.FromArgb(246,248,252);
         var root = new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=3, Padding=new Padding(8), Margin=Padding.Empty };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         var top = new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=3, RowCount=1, Margin=Padding.Empty, BackColor=Color.FromArgb(239,244,251) };
@@ -500,7 +500,7 @@ sealed partial class MainForm
             button.Font=new Font("Segoe UI",12); nav.Controls.Add(button);
         }
         top.Controls.Add(nav,0,0);
-        var commands=new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, AutoScroll=false, Margin=Padding.Empty, Padding=new Padding(2,4,2,0) };
+        var commands=new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, AutoScroll=true, Margin=Padding.Empty, Padding=new Padding(2,4,2,0) };
         AddCommand(commands,"＋ 新建",async()=>await CreateRemoteFolderAsync());
         AddCommand(commands,"✂ 剪切",()=>SetRemoteClipboard("move"));
         AddCommand(commands,"▢ 复制",()=>SetRemoteClipboard("copy"));
@@ -525,7 +525,7 @@ sealed partial class MainForm
         remoteTransferStatus.TextChanged+=(_,_)=>UpdateTransferRow(); cancelDownloadButton.VisibleChanged+=(_,_)=>UpdateTransferRow();
         var split=new SplitContainer {Dock=DockStyle.Fill,FixedPanel=FixedPanel.Panel1,Margin=new Padding(0,4,0,0),BorderStyle=BorderStyle.FixedSingle};
         bool splitInitialized=false;
-        void InitializeSplit(){if(splitInitialized||split.ClientSize.Width<650)return;split.Panel1MinSize=235;split.Panel2MinSize=350;split.SplitterDistance=Math.Min(285,split.ClientSize.Width-split.Panel2MinSize-split.SplitterWidth);splitInitialized=true;}
+        void InitializeSplit(){if(splitInitialized||split.ClientSize.Width<650)return;split.Panel1MinSize=235;split.Panel2MinSize=350;split.SplitterDistance=Math.Min(295,split.ClientSize.Width-split.Panel2MinSize-split.SplitterWidth);splitInitialized=true;}
         split.SizeChanged+=(_,_)=>InitializeSplit();
         var left=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,BackColor=Color.White,Padding=new Padding(6)};
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));left.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,36));
@@ -536,12 +536,13 @@ sealed partial class MainForm
         shareDeviceTree.BackColor=Color.White;shareDeviceTree.ForeColor=Color.FromArgb(35,50,68);shareDeviceTree.Font=new Font("Microsoft YaHei UI",9);shareDeviceTree.ItemHeight=30;
         shareDeviceTree.DisconnectRequested+=async device=>await DisconnectRemoteAsync(device);
         shareDeviceTree.NodeMouseClick+=async(_,e)=>{
-            if(e.Button!=MouseButtons.Left||updatingDeviceList||selectingDevice||e.Node.Tag is not ShareDevice device||e.X<e.Node.Bounds.Left)return;
-            if(selectedRemoteDevice?.Key==device.Key&&!string.IsNullOrEmpty(remoteToken)&&e.Node.Parent==null)return;
+            if(e.Button!=MouseButtons.Left||updatingDeviceList||selectingDevice||activeDownloadCts!=null||e.Node.Tag is not ShareDevice device||e.X<e.Node.Bounds.Left)return;
+            if(selectedRemoteDevice?.Key==device.Key&&!string.IsNullOrEmpty(remoteToken)&&e.Node.Parent==null){e.Node.Expand();return;}
             selectingDevice=true;try{await SelectRemoteDeviceAsync(device);}finally{selectingDevice=false;}
         };
         left.Controls.Add(shareDeviceTree,0,1);left.SetColumnSpan(shareDeviceTree,2);split.Panel1.Controls.Add(left);
         remoteFiles.BackColor=Color.White;remoteFiles.ForeColor=Color.FromArgb(35,48,65);remoteFiles.BorderStyle=BorderStyle.None;remoteFiles.Font=new Font("Microsoft YaHei UI",9);
+        remoteFiles.HeaderStyle=ColumnHeaderStyle.Nonclickable;remoteFiles.Margin=Padding.Empty;
         remoteFiles.Columns.Clear();remoteFiles.Columns.Add("名称",360);remoteFiles.Columns.Add("修改日期",170);remoteFiles.Columns.Add("类型",130);remoteFiles.Columns.Add("大小",100);
         void FitColumns(){
             int available=Math.Max(0,remoteFiles.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-4);if(available<300)return;
@@ -644,7 +645,7 @@ sealed partial class MainForm
             var devices=await Task.Run(DiscoverShareDevices);if(IsDisposed)return;
             var now=DateTime.UtcNow;
             foreach(var device in devices)discoveredShareDevices[device.Key]=(device,now);
-            foreach(var key in discoveredShareDevices.Where(x=>now-x.Value.Seen>TimeSpan.FromSeconds(20)).Select(x=>x.Key).ToArray())discoveredShareDevices.Remove(key);
+            foreach(var key in discoveredShareDevices.Where(x=>now-x.Value.Seen>TimeSpan.FromSeconds(30)&&!savedRemoteTokens.ContainsKey(x.Key)).Select(x=>x.Key).ToArray())discoveredShareDevices.Remove(key);
             UpdateShareDeviceTree();
         }catch(Exception e){Debug.WriteLine("Device discovery: "+e.Message);}finally{refreshingDevices=false;}
     }
@@ -658,7 +659,8 @@ sealed partial class MainForm
                 var device=entry.Device;bool paired=savedRemoteTokens.ContainsKey(device.Key);
                 var node=shareDeviceTree.Nodes[device.Key];
                 if(node==null){node=new TreeNode(device.Name){Name=device.Key,Tag=device};shareDeviceTree.Nodes.Add(node);}
-                string label=device.Name+(paired?"  ✓":" · 未配对");
+                bool offline=DateTime.UtcNow-entry.Seen>TimeSpan.FromSeconds(30);
+                string label=device.Name+(offline?" · 暂未响应":paired?"  ✓":" · 未配对");
                 if(node.Text!=label)node.Text=label;
                 node.Tag=device;node.ForeColor=paired?Color.FromArgb(0,96,190):Color.FromArgb(28,34,42);
                 if(paired&&node.Nodes.Count==0)node.Nodes.Add(new TreeNode("共享文件夹"){Tag=device});
@@ -693,8 +695,14 @@ sealed partial class MainForm
         foreach (var target in targets)
             try { udp.Send(data, data.Length, new IPEndPoint(target, 8766)); } catch { }
         DateTime until = DateTime.UtcNow.AddMilliseconds(1800);
+        DateTime retryAt = DateTime.UtcNow.AddMilliseconds(450);
         while (DateTime.UtcNow < until)
         {
+            if (DateTime.UtcNow >= retryAt)
+            {
+                foreach(var target in targets) try { udp.Send(data,data.Length,new IPEndPoint(target,8766)); } catch {}
+                retryAt = DateTime.UtcNow.AddMilliseconds(450);
+            }
             try
             {
                 IPEndPoint endpoint = new(IPAddress.Any, 0);
@@ -722,12 +730,14 @@ sealed partial class MainForm
     async Task SelectRemoteDeviceAsync(ShareDevice device)
     {
         selectedRemoteDevice = device;
+        clipboardItem = null; clipboardOperation = ""; remoteSearchBox.Clear();
         remoteToken = ""; remoteWritable = false;
         remotePath = ""; remoteBackStack.Clear(); remoteForwardStack.Clear(); remoteItemCache.Clear();
         remoteTitle.Text = (device.IsAndroid ? "Android · " : "Windows · ") + device.Name + "  (" + device.Address + ")";
         remoteBackButton.Enabled = false;
         remoteFiles.Items.Clear();
         string key = device.Key;
+        if (!discoveredShareDevices.ContainsKey(key)) discoveredShareDevices[key]=(device,DateTime.UtcNow);
         if (savedRemoteTokens.TryGetValue(key, out string? token) && !string.IsNullOrWhiteSpace(token))
         {
             remoteToken = token;
